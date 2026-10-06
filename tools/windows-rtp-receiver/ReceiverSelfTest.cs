@@ -23,6 +23,17 @@ internal static class ReceiverSelfTest
     public static int Run()
     {
         UsbNetworkSelfTest.Run();
+        PcmAudioSelfTest.Run();
+        ZoomControlSelfTest.Run();
+        var pcm = ReplayTest.AudioPacket(9, 0, 123456);
+        var audio = PcmAudioPipe.Parse(pcm, pcm.Length, 9, 42, Stopwatch.GetTimestamp());
+        Require(audio is not null && audio.Session == 42 && audio.Pts == 123456 && audio.Samples.Length == 960, "PCM exact timestamp/epoch");
+        pcm[32] = 99;
+        Require(audio!.Samples[0] == 0, "PCM owned buffer");
+        Require(PcmAudioPipe.Parse(pcm, pcm.Length, 10, 42, 0) is null && PcmAudioPipe.Parse(pcm, 991, 9, 42, 0) is null, "PCM source/length isolation");
+        pcm[28] = 2;
+        Require(PcmAudioPipe.Parse(pcm, 992, 9, 42, 0) is null, "PCM reserved flag rejection");
+        Console.WriteLine("PASS: PCM exact PTS/epoch, owned storage, wrong-source/truncated/flag rejection.");
         var sink = new Sink(); var receiver = new RtpH264Receiver(sink);
         void Send(ushort sequence, uint timestamp, long pts, byte[] nal, bool marker, bool key, uint stream = 9)
         {

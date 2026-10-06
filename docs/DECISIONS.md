@@ -1,5 +1,114 @@
 # DECISIONS.md
 
+## D-030 — Local manual exposure foundation (2026-10-06)
+
+User authorized extending the existing phone CameraControls/repeating-request path
+with AUTO/MANUAL, ISO and shutter. This supersedes only D-027's manual ISO/shutter
+deferral and automatic-exposure-only constraint. Require MANUAL_SENSOR, AE OFF/ON,
+valid ranges and request keys; retain physical-output gating. AUTO restores AE,
+EV/lock and clears sensor overrides. MANUAL neutralizes EV/lock and controls ISO,
+exposure time and selected frame duration. Clamp shutter to the sensor range and
+frame period for live video; keep the full sensor range observable. Route changes
+reset to AUTO, same-route ownership revalidates values. No remote exposure or new
+transport/protocol. Physical acceptance remains OPEN. See MANUAL_EXPOSURE_REPORT.md.
+
+## D-029 — User-requested live lens handoff (2026-10-04)
+
+The user authorized selecting another camera route during continuous streaming.
+Preserve the selected resolution at 30 fps and reject unsupported target routes
+before stopping the current owner. Release/drain before reopening, with one
+intentional restart to the selected endpoint, a new SSRC and requalified optional
+audio. This is a brief interruption, not seamless physical-lens switching.
+Background/surface loss, explicit Stop and failure cancel pending handoff; no
+retry or implicit resolution fallback. D-026's no-automatic-restart rule remains
+for transport/discovery recovery; this exception is an explicit lens command.
+Physical LAN/USB/OBS recovery and interruption measurements remain OPEN.
+
+
+## D-027 — Phone camera controls first (2026-10-04)
+
+User authorized camera management and explicitly chose phone controls first.
+Extend existing tools/Camera2 ownership with capability-gated autofocus/focus lock,
+manual focus, exposure compensation, AE/AWB locks and torch. Hide unsupported
+controls; physical-output controls await per-physical request qualification.
+Coalesce changes without session restart. Retain automatic exposure/FPS ownership;
+manual ISO/shutter and focus-point mapping remain future qualification slices.
+Requested values and camera results are distinct. AE/AWB locks and torch are
+session-only. This does not close Phase 6 remote acceptance or Q-002/Q-009.
+Reference: https://developer.android.com/reference/android/hardware/camera2/CaptureRequest
+
+## D-027 — Phone camera controls first (2026-10-04)
+
+User authorized camera management and explicitly chose phone controls first.
+Extend existing tools/Camera2 ownership with capability-gated autofocus/focus lock,
+manual focus, exposure compensation, AE/AWB locks and torch. Hide unsupported
+controls; physical-output controls await per-physical request qualification.
+Coalesce changes without session restart. Retain automatic exposure/FPS ownership;
+manual ISO/shutter and focus-point mapping remain future qualification slices.
+Requested values and camera results are distinct. AE/AWB locks and torch are
+session-only. This does not close Phase 6 remote acceptance or Q-002/Q-009.
+Reference: https://developer.android.com/reference/android/hardware/camera2/CaptureRequest
+
+## D-026 — USB endpoint discovery without address entry (2026-10-03)
+
+User authorized automatic setup on the existing tethered USB Network transport.
+This supersedes D-022's mandatory manual endpoint entry only: explicit OBS adapter
+selection, tethering enabled by the operator, subnet/ambiguity validation, bound
+media sockets, peer filtering and fail-closed teardown remain required.
+
+OBS defaults to the selected adapter's unique usable on-subnet gateway as phone
+peer, rejecting overlapping adapter routes. Existing saved manual phone peers
+remain manual; Advanced offers a manual override. Android broadcasts a versioned,
+nonce-correlated request on candidate downstream interfaces to UDP 5003 and
+accepts only a matching response with a valid media port and exclusive peer route.
+Discovery is separate from RTP/audio/decoder/OBS delivery and is not authentication
+or physical USB attestation. One discovered receiver selects automatically; multiple
+receivers require a named choice. Media port 5003 is reserved. LAN is unchanged.
+Physical/OEM/firewall qualification remains OPEN. No automatic tethering toggle,
+ADB, direct USB protocol or automatic stream restart is added.
+
+
+## D-025 — Optional microphone within each CamSure Camera source
+
+**Status: implementation; physical audio/A-V qualification OPEN (2026-10-01).**
+
+User authorized the bounded audio slice after accepting the recommendation for
+one audio mixer channel within each camera source. Audio defaults off on Android
+and OBS. Discover Android input capabilities and verify the actual AudioRecord
+route; no implicit external-device support or fallback to another microphone.
+Request RECORD_AUDIO only for explicit microphone use. Permission/route/clock
+failure stops audio while preserving video. Foreground ownership is retained.
+
+First format is 48 kHz mono signed 16-bit PCM, 480 samples/10 ms, approximately
+0.77 Mbps before headers. A versioned PCM datagram shares the selected video UDP
+port and carries video SSRC, exact BOOTTIME sample PTS and mute. It is a CamSure
+audio adapter, not a claim of standard RTP audio interoperability. H.264 packet
+and AU-pipe v1 compatibility remain unchanged. Audio has independent bounded
+capture/send, jitter and local pipe ownership; no microphone network work runs
+on the camera handler. USB uses the existing explicit link/peer without fallback.
+
+Qualify camera REALTIME metadata and repeated exact sensor-to-encoder PTS matches
+before audio capture. On API 33+, audio-enabled encoder outputs explicitly request
+TIMESTAMP_BASE_SENSOR, avoiding Android's default MONOTONIC encoder timebase.
+Older APIs retain fail-closed runtime qualification; audio support is not assumed.
+Capture AudioRecord BOOTTIME timestamp/frame-position pairs;
+do not timestamp samples by read completion. Native per-source shared clock anchors
+to video and survives same-epoch decoder recovery. New session/IPC connection
+re-anchors both tracks. Bounded linear PCM conversion corrects sample duration
+against that common timeline; long-run device drift remains physically unqualified.
+2026-10-04 correction: retain continuous interpolation phase, estimate slow rate
+over 100-block windows and advance output timestamps by sample count. Do not
+stretch each block independently from noisy adjacent PTS. Drift/slew limits are
+2,000 ppm / 20 ppm per window; loss/session changes reset conversion. Host tone,
+jitter and drift tests complement transport tests; physical music remains open.
+OBS receives float mono via obs_source_output_audio on the same async-video source.
+An OBS mixer channel is visible even with microphone reception disabled because
+source capabilities are registered statically; disabled sources submit no audio.
+
+See AUDIO_TESTING.md for bounds, compatibility and physical acceptance. This
+explicitly advances audio ahead of remaining roadmap qualification, without
+closing the unresolved visible video-drop or sustained multicamera gates.
+
 ## D-024 — Per-source OBS ownership of the existing Windows receiver
 
 **Status: ACTIVE implementation; physical/frontend acceptance OPEN (2026-10-01).**
@@ -423,3 +532,25 @@ API 36 exposes [tethered-interface callbacks](https://developer.android.com/refe
 this API 26+ slice uses operator selection and interface monitoring throughout.
 
 D-024 clarification (2026-10-01): managed Start assigns a UUID-based pipe for inherited or automatic settings; source duplication re-identifies that automatic pipe. Explicit custom pipes and external receiver defaults remain supported. This closes the demonstrated default-pipe collision, not physical multicamera qualification.
+
+## D-028 — Per-source remote zoom (2026-10-04)
+
+User explicitly authorized OBS-side zoom after phone zoom. This bounded control
+channel uses TCP on the selected receiver's existing numeric media port (UDP
+remains video/audio). The phone initiates one outbound connection per streaming
+session. The receiver matches its peer IP and SSRC to recently completed video
+AUs, assigns requests monotonic IDs and rejects stale connection nonces. This is
+session correlation on a trusted local link, not cryptographic authentication.
+A separate current-user-only duplex <AU-pipe>-zoom connects each OBS source to
+its receiver. No command runs in a video/audio callback or queue. Fixed 64-byte
+versioned frames and one pending latest command keep memory/work bounded.
+
+OBS source properties derive zoom limits from the connected phone and expose
+Camera zoom, Reset zoom and request/result status. Unsupported/absent phones
+disable zoom. Saved slider values never replay on source/scene startup or new
+phone sessions. Command failure leaves video/audio active. An ACK means a
+Camera2 repeating request was submitted; it does not prove optical zoom or
+visible framing. Physical-output routes remain unavailable. TCP firewall/OEM/
+API qualification is OPEN; no automatic firewall changes, focus/exposure remote
+controls or management dock in this slice. Q-002 is provisional for zoom only;
+Phase 6 acceptance remains OPEN.

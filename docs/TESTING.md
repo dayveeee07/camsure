@@ -1,5 +1,341 @@
 # TESTING.md
 
+## Hide top-right utilities during adjustment — 2026-10-07 (device OPEN)
+
+Verify Settings/dots at top-right with no editor. Open Lens/Zoom/Focus/EV/ISO/Shutter/
+WB/Torch: both utilities should hide and not accept taps or accessibility focus.
+Tap the selected control again or press Back: utilities reappear and work. Switch
+between editors without flashing icons; check tools collapse/reopen, unsupported
+route refresh, Settings return, rotation, safe cutouts and narrow/large-font layouts.
+Landscape sliders retain full safe height with no utility overlap; bottom editors
+no longer reserve bottom-left buttons. Check preview/OBS continuity separately.
+
+## Matching Zoom/EV ruler height — 2026-10-07 (physical retest OPEN)
+
+Verify landscape Zoom has the same moving ruler/relative drag style as other
+sliders. At minimum, maximum and nearby values, check ticks fill the available
+height and marker moves toward the corresponding edge without a large blank
+half. Test EV at its negative limit as well as zero/positive limit; repeat ISO,
+Shutter and Focus. Check taps near shifted marker, upward/downward drags, exact
+range bounds, keyboard/TalkBack, short/tall windows, actions/error reachability,
+portrait restoration, separate Lens selection and preview/OBS continuity.
+
+## Lens right-side choice editor — 2026-10-07 (device OPEN)
+
+Verify Lens appears among manual readouts, not utility buttons. In landscape tap
+Lens: route choices should stack and scroll in the safe right rail. Tap Zoom:
+only its independent full-height slider appears. Repeat lens selection, route
+reset, unsupported resolution rejection, rotation and short-window/large-font
+scrolling. Portrait retains horizontal lens choices below. Check selected icons,
+Settings/dots access, tools hide/show, Back, touch/cutouts, pending handoff and
+actual preview/OBS recovery. No combined Lens/Zoom editor or numeric lens switching.
+
+## Separate Lens / full-height Zoom correction — 2026-10-07 (device OPEN)
+
+Verify Lens has a separate button at landscape bottom-left and its own choice
+editor; Zoom shows only its value and full-height track, minimum at bottom and
+maximum at top. Selecting Zoom must not open lens choices. Check portrait restores
+separate top selectors, lens switching/range reset, unsupported zoom gating,
+cutouts, short windows, rotation and preview/OBS continuity. This supersedes the
+shared Zoom/Lens editor checklist; that merge was not the intended user request.
+
+## Shared Zoom/Lens editor — 2026-10-07 (physical OPEN)
+
+Open Zoom: confirm lens choices appear beneath the slider and scroll independently,
+with route labels and selected icon; no separate Lens button remains. Check both
+landscapes and portrait, short-window/large-text scrolling and Settings/dots access.
+Select rear/front/physical routes; verify existing framing, range refresh/reset,
+unsupported-mode rejection and intended live handoff. A route with no adjustable
+zoom must hide the slider but retain usable lens choices. Check preview failures,
+preparing/stopping disablement, tools hide/show, Back and rotation. Confirm slider
+adjustments preserve lens route and existing remote zoom/audio/video behavior.
+
+## Full-range Zoom / Lens placement — 2026-10-07 (device OPEN)
+
+On a0.6x-capable route, verify the minimum label/marker starts at bottom, maximum
+at top, and1x appears proportionally near the bottom. Tap/drag full height to min,
+mid and max; verify actual preview/OBS framing and requested/reported diagnostics.
+Check native keyboard/TalkBack, stopped/disabled input, short windows and rotation;
+portrait and other rulers keep prior behavior. Landscape Lens must sit beside
+Settings/dots at bottom-left; it returns to the top strip in portrait. Check lens
+menu selection, tools hide/show, supported live handoff, status/errors, cutouts,
+large fonts and bottom editor clearance. Backend and remote-zoom acceptance remain
+separate. New build/lint results do not establish physical gesture/stream proof.
+
+## Full-height landscape ruler — 2026-10-07 (device retest OPEN)
+
+Verify Zoom/Focus/EV/ISO/Shutter rails extend through available safe vertical space,
+with value above and actions below. Check both landscapes, tall/short windows,
+large text, system bars/cutouts, errors and status, scrolling where needed, and
+portrait horizontal restoration. Confirm min/max touch/keyboard/accessibility
+adjustments and unchanged preview/OBS continuity. The supplied prior screenshot
+shows the 240dp cap leaving unused lower space; the replacement needs device retest.
+
+## Landscape Settings/tools relocation — 2026-10-06 (device OPEN)
+
+In both landscape directions verify Settings then dots at bottom-left, above
+status and clear of system gestures/cutouts. Start/Stop remains top-left; readouts
+scroll across the remaining top width without covering the right ruler, which now
+starts higher. Open Lens/WB/Torch and check their footer editors avoid both utility
+buttons. Toggle tools, open/return Settings, rotate portrait/landscape and check
+portrait restores top-right utilities. Test short windows/large fonts, button touch
+and TalkBack, errors/status growth and streaming with optional audio on LAN/USB.
+Source build/lint do not attest physical layout or media continuity.
+
+## Compact camera controls — 2026-10-06 (physical OPEN)
+
+Check landscape right rail is compact, with one ISO/shutter value heading and no
+large range paragraph or routine sensor-result sentence. Confirm smaller top
+readouts remain readable and reachable via overflow scrolling; 48dp touch targets
+remain. Test bright/dark scenes, both landscape directions, portrait, large font,
+short windows, ruler/actions scrolling, TalkBack range descriptions and errors.
+Confirm min/max and exposure transitions remain functional; inspect detailed
+requested/submitted/result values in Diagnostics exports. Device visual and actual
+streaming continuity acceptance remain separate from build/lint checks.
+
+## Landscape vertical rulers — 2026-10-06 (physical NOT RUN)
+
+Open Zoom, Focus, EV, ISO and Shutter in both landscape directions: verify the
+active editor sits at the safe right edge below Settings/tools, ruler labels are
+upright and upward drag/tap/arrow increases the value. Sweep min/max; ensure no
+control request from programmatic layout/rotation and no stream restart. Confirm
+portrait returns to the horizontal bottom editor with requested values intact.
+Check cutouts/navigation bars, bright/dark preview, large fonts, short/multi-window
+sizes, scrolling to focus/AE-lock actions and status, touch cancellation, disabled
+preparing/stopping inputs and TalkBack/keyboard range actions. Lens/WB/torch retain
+bottom editors. Repeat in streaming with audio on LAN/USB; inspect preview/OBS
+continuity separately from host build/unit/lint results.
+
+## Independent EV / ISO / Shutter selections — 2026-10-06
+
+Physical UI/streaming acceptance remains NOT RUN. On Samsung/Xiaomi supported
+routes, verify the compact selector exposes EV, ISO and Shutter individually.
+From AUTO tap ISO, then separately AUTO → Shutter: MANUAL starts through the
+existing result-seeded transition and only the selected ruler appears. Set ISO800
+and shutter1/120 (or valid route values), switch ISO ↔ Shutter repeatedly and verify
+both values persist with no added mode command/submission. Tap EV: AUTO resumes,
+manual keys clear and EV/AE lock work. Repeat-tap closes the editor without changing
+mode. Check unsupported and physical-output routes hide ISO/Shutter; lens changes
+refresh availability/ranges and retain existing AUTO-reset policy. Check portrait,
+both landscapes, horizontal overflow, large text, Back/Settings and disabled input
+while preparing/stopping. Repeat preview/streaming with LAN/USB/audio and inspect
+existing cadence/SSRC/rejection telemetry; recheck lens/zoom/focus/WB/torch.
+Host tests cover selection transitions/preservation/unsupported-owner rejection;
+they do not prove device layout, Camera2 application or media continuity.
+
+## Manual exposure foundation — 2026-10-06 (physical NOT RUN)
+
+Run on Samsung SM-X115 and Xiaomi 2406APNFAG, each logical/standalone lens, with
+current runtime capabilities. Begin with 1080p30 when the route supports it;
+record unsupported mode rather than bypassing metadata silently. For routes that
+cannot run 1080p30, repeat separately at their validated resolution. Physical-output
+routes must keep manual controls unavailable. Use matched APK and existing OBS
+package. Capture an AUTO baseline before comparing adjustment runs.
+
+1. Start stream; confirm AUTO exposes EV/AE lock and those still work.
+2. Enter MANUAL; confirm EV/AE lock hide, ISO/shutter show actual active ranges,
+   and requested starting values follow the recent results (or documented fallback).
+3. Hold shutter constant; sweep ISO min/mid/max and check preview/OBS brightness.
+4. Hold ISO constant; sweep shutter min/mid/video max and check brightness/motion.
+5. At each checkpoint export requested/submitted/result values including frame
+   duration; allow sensor settling and record rounding/mismatch rather than assuming
+   setRepeatingRequest proves application. Export separate runs/checkpoints as needed.
+6. Return AUTO; confirm AE resumes, manual sensor overrides clear, and EV/lock
+   preferences work. If lock was restored, explicitly unlock to observe AE response.
+7. Change lens while MANUAL; confirm AUTO reset, refreshed ranges, unsupported
+   route gating and no old incompatible values. Repeat preview → Start, Stop/Start.
+8. Repeat on LAN and USB with optional audio enabled. Drag each ruler for 30 s;
+   confirm no adjustment-triggered SSRC/codec/session restart, unchanged audio/video
+   connection and no new stutter. Lens handoff's intentional gap is recorded separately.
+9. Compare control input/submission/failure/max-duration counters, capture/encoder
+   cadence/drops, receiver gaps/bridge/native/OBS counters and visible smoothness
+   against baseline. Run 10 min with repeated switches/adjustments and monitor thermal.
+10. Recheck zoom/remote zoom, focus/lock/manual focus, WB and torch. Check portrait/
+    landscape, large text, scrolling, Settings/Back, background, Stop while dragging,
+    absent camera, rebuilding session and request rejection feedback/recovery.
+
+Record device/build/API, route/lens, resolution/FPS, full sensor and video-safe
+ISO/time ranges, requested/submitted/result ISO/time, AE mode/lock/EV, reported frame
+period, SSRC, interruption duration, audio gaps, counters/errors and PASS/FAIL/NOT RUN.
+Host tests/build do not close this physical gate. No remote exposure acceptance exists.
+See MANUAL_EXPOSURE_REPORT.md for implementation and limitations.
+
+Independent control cards (2026-10-05, device NOT RUN): check each manual readout
+has its own transparent outlined card and gap, with no full-strip background.
+Verify selected/pressed outlines, supported-control hiding, overflow scrolling,
+landscape order, portrait fit and transparent bottom editors.
+
+
+Single-row landscape toolbar (2026-10-04, device NOT RUN): verify Play/Stop →
+manual controls → Settings → dots on one row. Scroll overflow without covering
+actions; check both landscape rotations/cutouts, tool collapse and bottom rulers.
+Rotate during preview/live streaming with an open editor: keep camera session and
+selection, restore portrait layout and ensure all taps remain reachable.
+
+
+Red stream icon check (2026-10-04, device NOT RUN): verify top row reads play/stop,
+Settings, tools in that order, with red glyph only and no circle. Check tap targets,
+disabled dimming, portrait/landscape cutouts and start/stop behavior.
+
+
+Lens picker icon check (2026-10-04, device NOT RUN): verify concentric lens icons
+replace tick/triangle characters, selected white/bold versus dim others remains
+clear over light/dark preview, and mm/route labels fit the 64 dp editor on rotation.
+
+
+## Stream action placement — 2026-10-04 (device NOT RUN)
+
+Check the right-edge play/stop control is reachable and clear of camera tools,
+bottom lens/ruler editors, system navigation and cutouts in portrait/landscape.
+Verify play starts transmission, stop ends it, permission action works, transition
+states disable taps, and accessibility/long-press labels identify the action.
+Confirm rulers have their reclaimed width without expanding beyond compact sizing.
+
+
+## Transparent lens picker — 2026-10-04 (device NOT RUN)
+
+Tap LENS to open/close the transparent bottom editor. Verify mm labels, distinguishable
+route identities, white current-selection marker and compact sizing beside Start/Stop
+in portrait/landscape. Scroll a crowded route list without any camera restart;
+tap one route and verify idle preview or live handoff. During switching, further
+selections must be disabled. Check tools collapse/Back, accessibility descriptions,
+unsupported live mode rejection and reopening the picker on the current lens.
+
+
+## Idle lens switching regression — 2026-10-04 (device NOT RUN)
+
+Launch directly into camera preview without opening Settings or selecting a PC.
+Use LENS to select rear/front/physical routes and confirm framing changes before
+pressing Start. Check mm label, Settings route synchronization, ten repeated
+switches, portrait/landscape, and Stop → switch → Start. Start must use the selected
+route; delayed Settings callbacks must not reopen the old lens or restart twice.
+Verify live switching still resumes in OBS and preview failures remain visible.
+
+
+## Millimeter lens labels — 2026-10-04 (device NOT RUN)
+
+Check LENS button and popup focal lengths against capability metadata for rear,
+front and physical outputs. Verify identical focal lengths remain distinguishable,
+missing metadata shows route identity, and multi-value ranges fit the compact strip
+in portrait/landscape. Values are actual mm, not 35mm equivalent or effective zoom.
+
+
+## Live lens handoff — 2026-10-04 (physical NOT RUN)
+
+During continuous streaming, select another supported LENS route on LAN and USB.
+Verify automatic image recovery in the same OBS source, unchanged resolution and
+destination, new SSRC, correct framing, and no overlapping camera/microphone owner.
+Measure visible video/audio gap. Repeat ten switches including logical/physical
+routes; verify audio requalifies its clock and remote zoom reconnects without
+replaying old values. A route lacking the current mode must show a rejection
+without interrupting video. Test background/surface loss during teardown, camera
+open failure, endpoint loss, rotation and later manual Start recovery. No retry
+loop should occur. With two sources, switching A must leave B undisturbed.
+
+
+## Camera-screen Lens selector — 2026-10-04 (NOT RUN)
+
+Tap LENS; verify available route labels/IDs and current checked selection. In idle
+preview switch rear/front and exposed physical outputs; confirm old owner releases,
+correct image/mirroring/modes, controls reset to the new route and Settings matches.
+Do not infer standalone lens availability from physical-output IDs. Verify route
+persisted after restart and unavailable route/session errors stay explicit. During
+streaming the menu must explain Stop first, disable selection and preserve stream.
+Stop, switch, Start and compare real OBS image/mode; check both landscapes and Back.
+
+## Bottom ruler layout — 2026-10-04 (NOT RUN)
+
+Tap each top readout; only its compact bottom editor should appear, beside a
+stationary right-aligned Start/Stop. Close editor, hide tools, open Settings and
+use Back; no orphan bottom editor should remain. Test portrait/both landscapes,
+cutouts, large font/narrow windows, full ruler touch range and scrolling when height
+is constrained. Verify no top-strip/status/footer overlap and real OBS continuity.
+
+## Transparent ruler sliders — 2026-10-04 (NOT RUN)
+
+Open Zoom/Focus/Exposure. Verify no colored panel or track; white ticks and current
+value remain legible over bright/dark video. Drag ruler left/right, tap either side
+of the center pointer, and verify advertised min/max bounds and integral EV steps.
+Use TalkBack range actions and hardware arrow keys; requested settings must update
+exactly once per changed value and programmatic updates must not emit user commands.
+Check narrow windows/rotation, cancellation/Stop during dragging and editor scrolling.
+Compare real preview/OBS effects and streaming cadence with earlier controls.
+
+## Compact camera readout UI — 2026-10-04 (NOT RUN)
+
+Verify supported Zoom/Focus/Exposure/WB/Torch readouts and requested values, blue
+selection, one editor at a time, repeated-tap close, Back editor/strip behavior
+and always accessible Settings. Scroll narrow portrait strips to the last control;
+rotate with editor open and check controls/footer/cutout margins. Unsupported
+readouts hide; setup/stopping controls disable without false applied feedback.
+Check readability on bright/dark scenes, minimum touch targets, manual/auto focus,
+focus lock success/failure, EV/AE/WB locks and torch. Confirm real preview/OBS effects
+and uninterrupted streaming. Requested readouts are not capture-result attestation.
+This supersedes the previous two-column layout acceptance expectations.
+
+## Landscape controls follow-up — 2026-10-04 (NOT RUN)
+
+With Android system auto-rotate on and off, rotate portrait to both landscape
+directions and back. App should follow sensor orientation without a stream restart.
+Verify landscape two-column tools, scroll access to all supported controls, no
+Start/Stop overlap, safe cutout/navigation-bar margins and correct preview orientation.
+Repeat in Settings, with tools collapsed/expanded, during streaming and Stop/Start.
+Resize tablet/multi-window layouts; bounds must follow actual window dimensions.
+Check actual OBS stream continuity and requested control values across rotations.
+
+## Phone focus/exposure/tools acceptance — 2026-10-04 (NOT RUN)
+
+On rear/front logical/standalone routes, expand tools and verify advertised support:
+fixed-focus/torch-less cameras hide unavailable controls; physical-output routes hide
+new controls pending qualification. Scroll in portrait/landscape; check Settings,
+Back and Start/Stop. In preview and streaming, focus near/far, Focus & lock, move
+subjects, release to Auto focus; sweep manual focus from infinity (0 D) toward near
+and return to auto. Distinguish successful versus failed focus locks.
+Sweep EV brightness, lock/unlock exposure under changing lighting, lock/unlock WB
+under changing color lighting, toggle torch. EV can change exposure even with AE
+locked, per Android. Verify effects in both phone preview and OBS.
+Drag for 30 s; stop during input; compare SSRC/cadence/capture failures and visible
+smoothness at accepted LAN/USB modes. Stop/Start preserves same-route manual
+focus/exposure, reacquires focus lock and resets AE/AWB locks/torch. Camera changes
+reset values. Check rotation and background/return ownership. Export timed JSON:
+lastSampledRequestedCameraControls, lastSampledReportedCameraControls and
+lastSampledCameraControlError. Samples are not a full history or physical proof.
+
+## Phone focus/exposure/tools acceptance — 2026-10-04 (NOT RUN)
+
+On rear/front logical/standalone routes, expand tools and verify advertised support:
+fixed-focus/torch-less cameras hide unavailable controls; physical-output routes hide
+new controls pending qualification. Scroll in portrait/landscape; check Settings,
+Back and Start/Stop. In preview and streaming, focus near/far, Focus & lock, move
+subjects, release to Auto focus; sweep manual focus from infinity (0 D) toward near
+and return to auto. Distinguish successful versus failed focus locks.
+Sweep EV brightness, lock/unlock exposure under changing lighting, lock/unlock WB
+under changing color lighting, toggle torch. EV can change exposure even with AE
+locked, per Android. Verify effects in both phone preview and OBS.
+Drag for 30 s; stop during input; compare SSRC/cadence/capture failures and visible
+smoothness at accepted LAN/USB modes. Stop/Start preserves same-route manual
+focus/exposure, reacquires focus lock and resets AE/AWB locks/torch. Camera changes
+reset values. Check rotation and background/return ownership. Export timed JSON:
+lastSampledRequestedCameraControls, lastSampledReportedCameraControls and
+lastSampledCameraControlError. Samples are not a full history or physical proof.
+
+## USB automatic setup qualification — 2026-10-03
+
+Host tests cover response nonce/format, invalid gateway and overlapping routes,
+CLI conflicts/reserved-port rejection, real subnet broadcast, two simultaneous
+receiver replies, selected reply address, foreign-peer rejection and teardown.
+Android parser tests cover names/nondefault media ports, stale/malformed/oversized
+replies, unsafe addresses and subnet boundaries. See USB_NETWORK_TESTING.md for
+physical acceptance; host results do not establish tethered phone discovery.
+
+
+## Optional per-camera audio — 2026-10-01
+
+Follow [AUDIO_TESTING.md](AUDIO_TESTING.md) for setup, exact bounded transport,
+host probes and physical routing/listening/30-minute recorded A/V acceptance.
+Physical gates remain OPEN. Preserve the separate unresolved video-drop analysis;
+audio host success does not establish smooth sustained multicamera video.
+
 ## OBS managed receiver acceptance — 2026-10-01
 
 Build/publish and host process/libobs/decoder regressions pass; physical/frontend
@@ -887,3 +1223,36 @@ SSRC/gap/bridge counters prevent assigning all discrepancies to packet loss.
 See evidence/2026-10-01-two-camera-visible-drops-analysis.md and preserved JSON/
 CamSure-only OBS excerpt. Isolate verified5GHz single-device versus two-device
 runs before changing buffering or adding controls. No implementation change here.
+
+## Phone zoom qualification — 2026-10-04 (NOT RUN)
+
+Expand tools; sweep advertised minimum, 1x and maximum on rear/front supported
+routes. Compare preview and native OBS framing on LAN/USB. Slide continuously
+for 30s; check no SSRC/restart/mode change or cadence regression. Stop/Start
+retains requested zoom; route changes reset to clamped 1x. Check Settings,
+rotation, background/return, stop during movement and rejected request feedback.
+Physical-output routes show unavailable. Qualify API26-29 crop fallback separately.
+Export timed JSON requested/reported zoom/crop and correlate to observed framing.
+Digital zoom can reduce detail; requested labels do not attest applied zoom.
+
+## OBS remote zoom — physical gate (OPEN, 2026-10-04)
+
+Install the matched updated APK and complete plugin package with OBS closed.
+Start the selected receiver, then the phone stream. In CamSure Camera source
+properties, Camera zoom must enable with that phone's advertised min/max.
+Unsupported/physical-output routes show unavailable. On LAN and explicit USB:
+- Sweep minimum, 1x and maximum; inspect real phone preview and OBS framing.
+- Drag for 30s, Reset zoom, use phone zoom, close/reopen source properties. Check
+  requested/submitted/reported status and phone slider follow each other.
+- Verify no SSRC/codec restart or regression in video/audio cadence or latency.
+- Stop/start phone and receiver; change lens route; close/reopen OBS. No saved
+  zoom command may replay into a new session. Settings/background behavior holds.
+- With two distinct sources/ports, change A, stop A and restart A; B must retain
+  its zoom and continue video/audio. This does not qualify multicamera capacity.
+- Block TCP only while retaining UDP (using existing operator firewall controls),
+  or disconnect the zoom link: zoom shows unavailable, video continues. Reconnect
+  must report current phone state without replay. Permit TCP on the selected
+  media port in the applicable firewall profile; no firewall rule was changed.
+- Record rejection/unsupported state, API26-29 crop fallback versus API30+ ratio,
+  glass-to-glass response and matched sender/receiver/OBS logs separately.
+Host tests use simulated phones; Camera2/optical-quality/physical framing is NOT RUN.

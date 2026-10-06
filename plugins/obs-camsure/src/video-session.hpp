@@ -7,11 +7,13 @@
 #include <mutex>
 #include <optional>
 #include "video-decoder.hpp"
+#include "stream-clock.hpp"
 
 namespace camsure {
 class VideoSession {
  obs_source_t *source;
  std::string pipe_name;
+ std::shared_ptr<StreamClock> clock;
  std::atomic<bool> stop{false};
  std::thread worker;
  struct PendingFrame {
@@ -28,7 +30,7 @@ class VideoSession {
  std::atomic<bool> failed{false};
  void run() noexcept;
 public:
- VideoSession(obs_source_t *, std::string);
+ VideoSession(obs_source_t *, std::string, std::shared_ptr<StreamClock> = {});
  ~VideoSession();
  void present(); // OBS video tick; at most one latest frame.
  uint64_t last_frame_time() const { return last_presented.load(); }

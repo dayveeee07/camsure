@@ -6,7 +6,7 @@ using System.Diagnostics;
 // Host-only test sender. Synthetic H.264 from the native decoder probe; no phone proof.
 internal static class ReplayTest
 {
-    public static int Run(string fixture, int port)
+    public static int Run(string fixture, int port, bool audio = false)
     {
         var units = new List<(byte[] Bytes, bool Key)>();
         using (var file = File.OpenRead(fixture))
@@ -27,6 +27,7 @@ internal static class ReplayTest
         for (uint run = 1; run <= 2; run++)
         {
             var clock = Stopwatch.StartNew();
+            var audioIndex = 0;
             for (var cycle = 0; cycle < 3; cycle++)
             for (var index = 0; index < units.Count; index++)
             {
@@ -58,12 +59,35 @@ internal static class ReplayTest
                     }
                 }
                 var deadline = ((long)cycle * units.Count + index + 1) / 30.0;
-                while (clock.Elapsed.TotalSeconds < deadline) Thread.Sleep(1);
+                while (clock.Elapsed.TotalSeconds < deadline) {
+                    while (audio && clock.Elapsed.TotalSeconds >= audioIndex * .01) {
+                        var muted = audioIndex % 200 >= 150;
+                        var packet = AudioPacket(run, audioIndex, 1_000_000 + audioIndex * 10_002L, muted); // 200 ppm sample-clock drift
+                        if (audioIndex % 103 != 70) socket.SendTo(packet, destination); // bounded missing-block concealment
+                        if (audioIndex % 101 == 60) socket.SendTo(packet, destination); // duplicate
+                        audioIndex++;
+                    }
+                    Thread.Sleep(1);
+                }
             }
             if (run == 1) { Console.WriteLine("Synthetic sender pause/restart (new stream identity)"); Thread.Sleep(1900); sequence = 0; }
         }
         Console.WriteLine("PASS: synthetic 1080p RTP replay sent with FU-A and stream stop/restart.");
         return 0;
+    }
+    internal static byte[] AudioPacket(uint stream, int sequence, long pts, bool muted = false)
+    {
+        var packet = new byte[992];
+        BinaryPrimitives.WriteUInt32LittleEndian(packet, 0x50415343);
+        BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(4), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(8), stream);
+        BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(12), sequence);
+        BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(16), pts);
+        BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(24), 480);
+        BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(28), muted ? 1 : 0);
+        for (var i = 0; i < 480; i++) BinaryPrimitives.WriteInt16LittleEndian(packet.AsSpan(32 + i * 2),
+            muted ? (short)0 : (short)(Math.Sin(i * Math.PI * 2 / 48) * 8192));
+        return packet;
     }
     private static List<byte[]> Split(byte[] bytes)
     {

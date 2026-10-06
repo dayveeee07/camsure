@@ -1,5 +1,814 @@
 # PROGRESS.md
 
+## 2026-10-07 — Top-right utilities hidden during manual editing
+
+User approved returning Settings/dots to top-right and hiding them while any
+control editor is open. Implemented in both orientations using existing activeTool
+state; repeat selection or Back clears the editor and restores utilities. Invisible
+views retain placement but have no interactive target. Manual readouts stay available
+for switching controls. Landscape reserves the right editor or utility width as
+appropriate and removes bottom-left button space. Slider/control/backend unchanged.
+Files: MainActivity.kt, ARCHITECTURE.md, TESTING.md, PROGRESS.md and
+ evidence/2026-10-07-contextual-top-right-utilities-build.log.
+assembleDebug and lintDebug PASS (1m7s), recorded in evidence log; physical hide/restore/touch/rotation and actual
+streaming acceptance OPEN. No new tests, commit/push/install. Next: device UI retest.
+
+## 2026-10-07 — Match Zoom ruler style and use vertical range space
+
+Removed the Zoom-only absolute track and reused the common moving-ruler style.
+Vertical ruler origin now shifts near min/max so EV near a limit does not leave
+half the track blank; tick spacing can expand to fill taller viewports and drawing
+covers the whole height. Removed center-bottom status reservation from right-side
+editor height, keeping safe bars, measured headings/actions and short-window
+scrolling. Lens stays separate in manual controls/right editor. No backend change.
+Files: CameraRulerSlider.kt, MainActivity.kt, ARCHITECTURE.md, TESTING.md,
+PROGRESS.md and evidence/2026-10-07-unified-full-height-rulers-build.log.
+assembleDebug and lintDebug PASS; final verification of tick coverage recorded in evidence log (1m). Physical EV/Zoom endpoint/touch/layout and
+streaming retest OPEN. No new tests, commit/push/install. Next: device ruler retest.
+
+## 2026-10-07 — Lens manual selector and right-side choices
+
+User clarified Lens selection belongs with manual controls, with lens choices on
+the right where sliders appear. Restored Lens to the manual readout strip in both
+orientations; removed bottom-left utility placement. Landscape Lens opens a
+vertical scrollable route list in the safe right rail. Zoom stays independent and
+full-height; selecting either replaces the visible editor, not the other control's
+state. Portrait retains horizontal bottom lens choices. Existing backend and
+handoff behavior unchanged. Files: MainActivity.kt, ARCHITECTURE.md, TESTING.md,
+PROGRESS.md and evidence/2026-10-07-lens-selector-right-editor-build.log.
+assembleDebug and lintDebug PASS (1m7s), recorded in evidence log; physical right-list/rotation/lens/stream checks
+OPEN. No new tests, commit/push/install. Next: device manual-selector retest.
+
+## 2026-10-07 — Correct unintended Lens/Zoom merge
+
+User clarified the request was to relocate Lens independently and maximize Zoom
+height. Restored separate Lens button/editor: landscape bottom-left beside the
+utility buttons, portrait top strip. Removed lens choices from Zoom, which retains
+full safe height and fixed bottom-min/top-max track. The prior shared-editor change
+is SUPERSEDED and was based on an incorrect interpretation, not requested behavior.
+No camera/zoom/lens backend change. Files: MainActivity.kt, ARCHITECTURE.md,
+TESTING.md, PROGRESS.md and evidence/2026-10-07-restore-separate-lens-build.log.
+assembleDebug and lintDebug PASS (1m15s), recorded in evidence log; physical visual/touch/stream acceptance OPEN.
+No new tests, commit/push/install. Next: separate Lens/Zoom device retest.
+
+## 2026-10-07 — Lens selection integrated into Zoom editor
+
+User clarified Lens should share the slider area, not utility-button space.
+Moved the existing scrollable lens-choice row beneath the Zoom slider, in the
+landscape right rail and portrait bottom editor. Removed separate Lens button;
+Settings/dots remain bottom-left in landscape. Zoom editor remains available for
+lens selection on routes without adjustable zoom, hiding the unsupported slider.
+Reuses chooseLens and existing route validation/handoff; no combined automatic
+lens/zoom switching or backend change. Live lens switches still briefly interrupt
+video/audio; zoom adjustments remain repeating-request updates.
+Files: MainActivity.kt, ARCHITECTURE.md, TESTING.md, PROGRESS.md and
+ evidence/2026-10-07-lens-in-zoom-editor-build.log.
+assembleDebug and lintDebug PASS (1m8s), recorded in evidence log; physical layout/lens/gesture/stream checks OPEN.
+No new tests, commit/push/install. Next: shared editor device retest per TESTING.md.
+
+## 2026-10-07 — Full-range landscape Zoom and Lens relocation
+
+Implemented; physical gesture/layout/stream acceptance OPEN. Landscape Zoom uses
+full safe ruler height with minimum at bottom, maximum at top and requested-value
+marker, rather than fixed center-pointer behavior. Touch selects the absolute
+vertical position; endpoint/quarter labels show the route-derived range. Other
+rulers and portrait keep prior behavior. Landscape Lens moves to bottom-left
+beside Settings/dots; portrait restores it first in the top strip. Same camera
+control/routing views and callbacks, no zoom backend or remote protocol change.
+Files: CameraRulerSlider.kt, MainActivity.kt, ARCHITECTURE.md, TESTING.md,
+PROGRESS.md and evidence/2026-10-07-full-range-zoom-lens-build.log.
+assembleDebug and lintDebug PASS (1m18s), recorded in evidence log; device minimum placement, touch/rotation,
+Lens menu, safe-inset and actual preview/OBS checks remain OPEN. No new tests or
+physical measurements; no commit/push/install. Next: physical UI/control retest.
+
+## 2026-10-07 — Use full landscape ruler height
+
+User screenshot confirms unused lower space under the landscape EV editor. Removed
+only the 240dp rail-height cap; the narrow 132dp rail now takes full safe available
+height, subtracting fixed value/actions/errors before allocating ruler height.
+Safe bars/cutouts and status clearance remain. Portrait and all control/backend
+behavior are unchanged. Files: MainActivity.kt, ARCHITECTURE.md, TESTING.md,
+PROGRESS.md and evidence/2026-10-07-full-height-ruler-build.log.
+assembleDebug and lintDebug PASS (1m24s), recorded in the evidence log; physical replacement visual/touch
+acceptance OPEN. No new tests for this layout constant removal, no commit/push/install.
+Next: retest both landscapes, portrait, short windows and lock/button reachability.
+
+## 2026-10-06 — Landscape utility relocation
+
+Implemented; physical layout/touch/streaming acceptance OPEN. Settings and tools
+menu move to bottom-left in landscape, above status with safe margins. Start/Stop
+stays top-left; the top selector reserves right rail width. The compact vertical
+slider starts at safe top+8dp rather than 80dp. Non-ruler bottom editors reserve
+utility-button space; portrait keeps its original top-right utilities. Reuses the
+same views/actions without camera, exposure, encoder, audio or transport changes.
+Files: MainActivity.kt, ARCHITECTURE.md, TESTING.md, PROGRESS.md and
+ evidence/2026-10-06-landscape-utility-placement-build.log.
+assembleDebug and lintDebug PASS (1m52s), recorded in that log; no new unit tests for layout-only changes.
+No regressions found in source checks. Device safe-inset/large-font/rotation,
+Settings/menu touch and preview/OBS continuity checks remain OPEN per TESTING.md.
+No commit/push/device install. Next: physical landscape/portrait layout review.
+
+## 2026-10-06 — Compact camera controls
+
+Implementation present; physical screenshot/touch acceptance OPEN.
+Reduced the landscape rail from 168 to 132 dp wide and capped it at 240 dp tall,
+within existing safe bounds. Top readout values are 12sp with 48dp minimum-width
+and 48dp-height hit targets; scroll overflow remains. Editor headings use compact
+single values, removing visible ISO/shutter range summaries. Ranges remain in
+accessibility descriptions and diagnostics. Routine sensor-result status is hidden;
+errors and lens guidance remain. Exposure values, ranges, transitions and all
+camera/encoder/audio/transport/OBS backends are unchanged.
+Files: MainActivity.kt, ARCHITECTURE.md, TESTING.md, PROGRESS.md and
+ evidence/2026-10-06-compact-camera-controls-build.log.
+assembleDebug and lintDebug PASS (4m13s), recorded in that log; no new unit tests for this layout/copy
+change. Existing previous 34-test result is not a new physical/visual pass.
+Regressions: none found in source checks; physical readability, cutouts, large
+fonts, scrolling and touch behavior remain unverified. Next: device visual review
+and preview/OBS continuity checklist; no commit/push/device install.
+
+## 2026-10-06 — Right-side vertical landscape rulers
+
+Status: implemented; physical layout/touch/streaming acceptance OPEN.
+Landscape Zoom/Focus/EV/ISO/Shutter editors move to a safe right rail beneath the
+top toolbar. CameraRulerSlider now draws upright labels/ticks vertically and maps
+upward drag/tap/DPAD to increased values. Portrait keeps horizontal bottom rulers;
+Lens/WB/torch remain bottom editors. Reparenting retains the same views, values and
+control callbacks without camera/session/encoder/transport changes. Layout
+accounts for system bars/cutouts, toolbar/status and short-window scrolling.
+Files: MainActivity.kt, ui/CameraRulerSlider.kt, ARCHITECTURE.md, TESTING.md,
+PROGRESS.md and evidence/2026-10-06-landscape-vertical-rulers-build.log.
+Verification: assembleDebug, lintDebug and all34 existing unit tests PASS, zero
+failures/errors. Offline build1m19s; existing deprecation warnings remain. No
+new device/touch evidence or timing measurements; no host regressions found.
+Next: both-landscape/portrait rotation, safe-inset/large-font/scrolling/accessibility
+checks and preview/OBS LAN/USB audio/video continuity per TESTING.md.
+No commit/push/device install. Existing camera-control/backend acceptance remains open.
+
+## 2026-10-06 — Independent ISO and Shutter selection
+
+Status: COMPLETE WITH LIMITATIONS; physical UI/media acceptance NOT RUN / OPEN.
+Split the existing camera readout selector into EV, ISO and Shutter, each with one
+bottom editor. EV requests AUTO through the existing CameraControls.mode;
+ISO/Shutter request MANUAL only when mode differs. Switching ISO ↔ Shutter does
+not submit a mode command or reset either value. Removed the nested AUTO/MANUAL
+buttons from the former combined Exposure editor. Existing capability gating,
+ranges, route/lens reset, EV/AE lock, Camera2 application and diagnostics are reused.
+No backend, encoder, audio, transport, OBS or remote-control changes.
+
+Files: MainActivity.kt (tabs/editors), ui/ExposureToolSelection.kt (UI dispatch),
+ui/ExposureToolSelectionTest.kt (four selection/transition/unsupported-owner cases),
+ARCHITECTURE.md / TESTING.md / MANUAL_EXPOSURE_REPORT.md (current UI/checklist),
+PROGRESS.md and evidence/2026-10-06-independent-exposure-build-tests.log.
+Host/unit: 34 tests PASS, zero failures/errors; including all 12 existing exposure
+cases and four new UI-selection cases. assembleDebug / lintDebug PASS; final
+offline Gradle run 1m50s, evidence log linked above. Existing deprecation warnings
+remain; no lint errors.
+No host regressions found. Physical readability, route-refresh behavior and actual
+preview/LAN/USB/audio continuity remain unverified; follow TESTING.md. A missing UI
+helper import was corrected during verification. No commit/push/device install.
+Next: physical control-selection/exposure acceptance, then the previously proposed
+Correlated Telemetry + Two-Camera Reliability Qualification; no new slice started.
+
+## 2026-10-06 — Manual Exposure Foundation
+
+Status: COMPLETE WITH LIMITATIONS; physical acceptance NOT RUN / OPEN.
+Extended the existing CameraControls and 50 ms coalesced Camera2 request path with
+AUTO/MANUAL, capability-driven ISO/shutter, sensor-result starting values, exact
+nanoseconds, frame-period-safe shutter limits and mode-specific phone UI. AUTO
+restores EV/AE lock and clears sensor overrides; route changes reset AUTO and new
+owners validate before submission. Physical-output gating and existing lens
+handoff policy remain. Added correlated request/result exposure telemetry and
+control-input/submission/failure/max-duration counters to the existing JSON path.
+No encoder/transport/receiver/OBS rebuild for ordinary adjustments. No remote
+exposure commands or protocol change. See MANUAL_EXPOSURE_REPORT.md for audit,
+files, keys, fallback and limitations; TESTING.md contains the physical checklist.
+
+Source/build: assembleDebug and lintDebug PASS. Host/unit: 30 tests PASS, including
+12 ExposureTest cases, zero failures/errors. Final offline Gradle run completed in
+1m14s; evidence/2026-10-06-manual-exposure-build-tests.log. Existing deprecation
+warnings remain. A development compile failure in the counter export was fixed
+by carrying counters through ExperimentSnapshot before the successful final run.
+Physical: NOT RUN on Samsung SM-X115 / Xiaomi 2406APNFAG; no sensor application,
+brightness response, uninterrupted OBS audio/video, cadence or thermal proof.
+Measured results are host verification only; control submission timing is now
+observable but no physical timing measurements were collected. Regressions: none
+found by host checks; physical control/transport regressions remain untested.
+Existing unrelated dirty files preserved; no commit/push/device install.
+Next: physical exposure checklist, then Correlated Telemetry + Two-Camera
+Reliability Qualification before remote exposure expansion; not implemented here.
+
+## 2026-10-05 — Shorter settings copy
+
+Shortened connection instructions, microphone/permission notices, resolution
+hints, receiver placeholders and diagnostic trial labels. Retained setup steps,
+external-mic routing caution, trial limitations and stopped-stream requirement.
+Copy-only change; build evidence `evidence/2026-10-05-settings-copy-build.log`.
+Physical readability acceptance OPEN.
+
+
+## 2026-10-05 — Remove residual dropdown visuals
+
+Screenshot exposed native dropdown arrows beside drill-down chevrons. Hidden
+selection owners now use explicit INVISIBLE state, no background, and no click or
+long-click target; only the public row opens the selection page. Kept their small
+attached layout and existing programmatic selection handlers. Device visual retest
+OPEN; build/lint evidence `evidence/2026-10-05-settings-chevron-fix-build.log`.
+
+
+## 2026-10-05 — Grouped settings rows and selection pages
+
+Implemented; device UI acceptance OPEN. Removed Settings/Done text. Section titles
+now sit above always-open charcoal cards. Selection rows show a label, current
+value and chevron; connection type, lens, resolution, receivers, tethering address
+and microphone input open an in-activity selection page with a selected checkmark.
+Back returns to the retained settings list; selecting uses existing handlers and
+autosave. Native switches replace visible on/off checkboxes. Diagnostics has a
+separate page. No new Activity/camera owner or transport policy is introduced.
+Current choices and stream locks are revalidated before accepting a selection.
+Theme changes repaint both pages; navigation preserves existing camera ownership.
+Validation: build/lint evidence `evidence/2026-10-05-settings-drilldown-build.log`.
+Next: physical touch/TalkBack, large text/landscape, inventory changes, persistence,
+permission responses, theme switching and Settings/OBS streaming continuity.
+
+
+## 2026-10-05 — Independent settings cards
+
+Removed the shared settings panel surface/padding. Connection, Camera & video,
+Microphone and Diagnostics each own a rounded card with independent expansion
+and page spacing. Two-column fields and charcoal/system appearance are retained;
+card colors update in place on theme changes. APK/lint evidence:
+`evidence/2026-10-05-settings-cards-build.log`. Physical visual acceptance OPEN:
+check card separation, expansion, dropdown widths, dark/light and Diagnostics.
+
+
+## 2026-10-05 — Independent manual control cards
+
+Each manual readout, including LENS, now has its own transparent rounded outline
+and 6 dp separation rather than an undifferentiated strip. Selected/pressed cards
+have a brighter white outline; no shared panel fill or colored card background.
+Landscape order and bottom transparent editors remain. Build/lint evidence:
+`evidence/2026-10-05-independent-control-cards-build.log`. Physical visual acceptance
+OPEN: spacing, selected state, horizontal overflow and portrait/landscape fit.
+
+
+## 2026-10-05 — Two-column settings and charcoal dark theme
+
+Implemented; device visual acceptance OPEN. Settings fields use 35 percent label /
+65 percent control rows, including manual address. Connection uses a Wireless/USB
+dropdown on the existing transport toggle; stream locks and selections are retained.
+Dark colors are neutral charcoal with gray accents, removing green tint.
+Validation: APK/lint evidence in `evidence/2026-10-05-settings-columns-build.log`.
+Next: verify narrow screens/large fonts, dropdowns, transport switching, active-stream
+lock and day/night appearance on device.
+
+
+## 2026-10-05 — Settings sections and system appearance
+
+Implemented; physical UI acceptance OPEN. Connection opens by default; Camera &
+video and Microphone expand independently with accessible 56 dp section buttons.
+Microphone details appear only when enabled. Existing selections, autosave,
+discovery, stream locks and Diagnostics remain on their existing handlers.
+Native day/night themes and resource colors follow the device. uiMode changes
+refresh settings and system bars in place without recreating camera ownership.
+Validation: assembleDebug and lintDebug passed; final evidence in
+`evidence/2026-10-05-settings-theme-build.log`. No physical theme/OBS test yet.
+Next: check dark/light switching, dropdown contrast, portrait/landscape, audio
+visibility, saved values and Settings navigation while streaming.
+
+
+## 2026-10-04 — Single-row landscape toolbar
+
+Landscape top row now orders Play/Stop → manual readouts → Settings → tools dots.
+Play occupies the safe left edge; the horizontal manual strip fills the space
+between it and the two right-side actions. Overflow readouts remain scrollable.
+Portrait keeps its existing arrangement. Bottom editors reclaim the removed second
+row's height; rotation/insets update positions without restarting camera ownership.
+Build/lint evidence: `evidence/2026-10-04-landscape-toolbar-build.log`.
+Physical UI acceptance OPEN: rotate while previewing/streaming, verify all readouts
+and actions, small-width overflow, cutouts and expanded bottom editors.
+
+
+## 2026-10-04 — Red stream icon beside Settings
+
+Moved the stream action to the top row immediately before Settings. Removed the
+circle; play/stop glyphs are red with a dim disabled state and transparent hit area.
+The 56 dp touch target, accessible labels, explicit start/stop behavior and bottom
+editor space are retained. Build/lint evidence: `evidence/2026-10-04-red-play-build.log`.
+Physical UI check OPEN: top-row alignment, safe insets, rotation and disabled state.
+
+
+## 2026-10-04 — Lens picker icons
+
+Replaced picker tick/triangle characters with a 20 dp native vector lens icon below
+each mm/route label. Selected lens is bright white with bold labels; others dim.
+Transparent layout, 72×64 dp touch targets and idle/live handoff are retained.
+Build/lint evidence: `evidence/2026-10-04-lens-icon-build.log`. Physical visual
+acceptance OPEN: check icon/label fit and selection readability on phone.
+
+
+## 2026-10-04 — Stream action placement
+
+Moved Start/Stop out of the bottom editor row to a 56 dp transparent outlined
+circle at the right edge, vertically centered in the safe window. Play/stop icons
+retain streaming/permission behavior, accessible labels and long-press tooltips.
+Bottom rulers/lens selection are centered and no longer reserve 120 dp for the
+stream button. No automatic streaming or ownership change. Build/lint evidence:
+`evidence/2026-10-04-stream-button-placement-build.log`. Physical UI acceptance
+OPEN; next check thumb reach, cutouts, landscape and every bottom editor.
+
+
+## 2026-10-04 — Transparent lens picker
+
+Replaced the phone lens popup with a transparent horizontal picker in the existing
+bottom editor. Actual-mm labels, short route identities and a white selection mark
+match the compact ruler controls without a colored panel. Scroll only browses;
+explicit taps invoke existing idle/live selection, avoiding camera restarts on drag.
+Native buttons retain accessible descriptions and 72×64 dp minimum hit areas.
+Switching disables selection until handoff completes; live interruption feedback
+is shown in the editor. Build/lint evidence:
+`evidence/2026-10-04-transparent-lens-build.log`. Physical visual/touch acceptance
+OPEN; next verify crowded routes, portrait/landscape and live/idle switching.
+
+
+## 2026-10-04 — Idle preview lens selection
+
+Fixed the camera-screen idle lens path to apply the selected route directly rather
+than relying on the hidden Settings Spinner's layout/selection callback. The same
+helper serves Settings; duplicate selection callbacks do not restart the preview
+or overwrite its pending teardown continuation. Preview releases before opening
+the selected lens, with no receiver/streaming requirement. Live handoff is retained.
+Validation: build, existing unit tests and lint in
+`evidence/2026-10-04-idle-lens-build.log`. Physical acceptance OPEN; next check idle
+switching without visiting Settings, then Start on the selected lens.
+
+
+## 2026-10-04 — Millimeter lens labels
+
+IMPLEMENTED; device UI acceptance OPEN. Phone LENS readout and popup now use
+Camera2's advertised focal lengths in actual millimeters, trimming trailing zeros.
+Multiple advertised values display a range, not a claim of the active lens.
+Popup retains route identity to distinguish duplicate focal lengths. Missing or
+invalid metadata falls back to route labels; API 28 physical outputs do not borrow
+the logical camera's focal length. No estimated 35mm equivalents or zoom multiplier.
+Build/lint evidence: `evidence/2026-10-04-lens-mm-build.log`.
+Next: verify displayed values and compact sizing on real rear/front/physical routes.
+
+
+## 2026-10-04 — Live phone lens handoff
+
+User authorized live lens switching. IMPLEMENTED; physical acceptance OPEN.
+The lens popup permits continuous running streams to switch routes that advertise
+the current resolution at 30 fps. Preflight rejection leaves the stream intact.
+The old owner drains/releases before a single new owner starts; destination and
+resolution stay selected, while SSRC/audio clock/remote zoom connections restart.
+Background, explicit Stop or old-owner failure cancel the pending handoff.
+New-owner failure remains visible without retry. No receiver/native changes.
+Validation: Android build/unit tests/lint recorded in
+`evidence/2026-10-04-live-lens-final-build.log`; physical checks NOT RUN. Next: measure
+LAN/USB visible interruption and audio/remote-control recovery with two sources.
+
+
+## 2026-10-04 — Camera-screen Lens selector
+
+User authorized a lens switcher for camera UX. A compact LENS readout now opens
+the discovered Camera2 logical/standalone/physical-output routes, marks current
+selection and uses existing Settings spinner/persistence/release-before-open preview
+flow. Labels retain actual camera/physical IDs rather than invented zoom-equivalent
+lens names. Multiple routes enable selection; active streaming shows Stop streaming
+to switch lenses and disables route changes. No seamless live lens-switch or
+automatic stream restart is introduced. assembleDebug/lintDebug and scoped diff
+check PASS; evidence: evidence/2026-10-04-lens-selector-build.log. Physical preview,
+route availability/mode support, controls reset, persistence and lifecycle checks
+remain OPEN. No camera/encoder/transport implementation changes; no commit/push.
+
+## 2026-10-04 — Compact bottom ruler and Start/Stop
+
+User requested the ruler at the bottom and consistent sizing. Active editor moves
+from the top readouts to a transparent bottom row beside Start/Stop. Start/Stop is
+right-aligned with a reserved 80 x 48 dp target, including when no editor is open.
+Ruler maximum width decreases from 360 to 280 dp, height from 88 to 64 dp, tick text
+from 14 to 12 sp, spacing from 64 to 48 dp and current value from 28 to 20 sp.
+Editor actions/Start use 14 sp. Measured safe bounds reserve the top readout row
+and status; constrained screens scroll the editor. Closing/hiding tools also hides
+the independent bottom editor. Camera/session/control behavior is unchanged.
+Final assembleDebug/lintDebug and scoped diff check PASS; evidence:
+evidence/2026-10-04-bottom-ruler-final-build.log. Physical sizing, reachability, rotation and streaming remain
+OPEN. No commit/push.
+
+## 2026-10-04 — Smaller control selection row
+
+User requested a more compact control selector. Readout titles decrease from
+10 to 9 sp, values from 16 to 14 sp, minimum width from 76 to 60 dp and row height
+from 60 to 48 dp. Horizontal padding drops from 10 to 6 dp. Editor height calculation
+tracks the shorter row; ruler sliders and camera controls are unchanged. Tap targets
+remain at least 48 dp high. assembleDebug/lintDebug and scoped diff check PASS;
+evidence: evidence/2026-10-04-compact-control-selection-build.log. Physical layout/readability
+and touch acceptance remain OPEN. No commit/push.
+
+## 2026-10-04 — Transparent ruler sliders
+
+User supplied a ruler-style camera slider reference and requested no colored
+background. Zoom/manual-focus/exposure editors now use CameraRulerSlider: native
+SeekBar range/keyboard/accessibility semantics with custom white ticks/labels,
+fixed center pointer, relative scale dragging and tap-to-select marks. Values stay
+clamped to existing camera ranges/EV steps and use the existing coalesced requests.
+Large requested-value readouts sit above the scale; accessibility names retain
+requested semantics and camera-result/rejection feedback remains separate below.
+Removed the editor scrim/background. assembleDebug/lintDebug (1m 1s) and scoped
+diff check PASS; evidence: evidence/2026-10-04-ruler-controls-build.log. Physical gesture,
+TalkBack/keyboard, bright/dark visibility, edge clamps, rotation, scroll and streaming
+checks remain OPEN; no device performance or visual acceptance claimed. No commit/push.
+
+## 2026-10-04 — Compact camera control readouts
+
+User supplied Blackmagic Camera screenshot as a UI reference. Replaced the long
+slider/action list and landscape columns with a compact top readout strip: Zoom,
+Focus, Exposure, WB and Torch, gated by current camera capabilities. Requested
+values appear under small labels; selected control is blue. Tap opens only that
+editor, tap again closes it; Back closes the editor, then hides the strip.
+Tools initially show readouts only and can be hidden with the tools icon.
+Settings has a separate always-reachable shortcut. Shorter actions retain lock,
+auto/manual and torch behavior. One compact editor uses a light scrim for contrast,
+with camera-result/rejection feedback separate from requested readouts.
+Horizontal scrolling and measured editor bounds support narrow/landscape windows,
+safe insets and the Start/Stop footer. No camera/transport/control semantics change.
+Validation PASS: assembleDebug/lintDebug (1m 9s) and scoped diff check.
+Evidence: evidence/2026-10-04-camera-readouts-build.log. APK SHA256
+4B8EC98E85AD1E2B0119FFCC476F8AB480CE9034F426C1268DB6417D38DAFD09.
+No new unit tests for this UI-only change. Physical layout, bright/dark readability, touch/scroll,
+rotation and real OBS continuity remain OPEN. No commit/push. Next: install APK,
+tap each advertised readout, compare its requested setting and real camera effects.
+
+## 2026-10-04 — Landscape-friendly phone controls
+
+User reports portrait/rotation makes landscape controls difficult. Manifest had
+no explicit portrait lock; fullSensor now requests all sensor orientations even
+when the phone's user rotation setting is locked. Existing configuration-change
+ownership retains preview/streaming; rotation requests fresh window insets.
+Camera tools use two columns for wide windows and a vertical layout for tall ones.
+Panel width follows actual window size; scroll height excludes safe insets and
+the measured Start/Stop footer. Layout changes recalculate bounds without replacing
+camera/session objects. Device acceptance
+OPEN: rotate both landscape directions with system rotation locked/unlocked, while
+previewing/streaming, and verify every slider/button, Settings and Start/Stop.
+No measured camera/video regression or physical acceptance claimed; no commit/push.
+Reference: https://developer.android.com/guide/topics/manifest/activity-element
+
+Validation PASS: final assembleDebug/lintDebug (1m 9s) and scoped diff check.
+Evidence: evidence/2026-10-04-landscape-controls-final-build.log. APK SHA256
+7977483DAC58AD1EAB04BD79865481321FB1A318B5EAA0EB54470812B6EFA15A.
+No new unit tests for this layout/manifest-only change; physical checks NOT RUN.
+
+## 2026-10-04 — Phone focus, exposure and camera tools
+
+**Status: IMPLEMENTED; physical acceptance OPEN.** User selected phone controls
+first. Existing expandable tools now include supported autofocus/focus lock,
+manual focus, exposure compensation, AE lock, AWB lock and torch alongside zoom.
+Capability/request-key gating hides unsupported controls and defers physical-output
+routes. Scrollable tools retain transparent preview overlays and adapt to rotation.
+One pending 50 ms camera-handler update coalesces input without restarting capture,
+encoder or stream. AF uses CANCEL/START one-shot requests with IDLE repeats;
+results distinguish focused-lock versus failed-lock. Same-route manual focus/EV
+survive owner transitions; focus lock reacquires. AE/AWB locks and torch reset with
+new sessions. Route changes reset values. JSON records requested and reported
+values/error separately; no remote focus/exposure protocol or ISO/shutter changes.
+
+Validation: final assembleDebug, all 18 existing unit tests (zero failures/errors),
+lintDebug and scoped diff check PASS. Full forced task rerun completed in 1m 21s;
+evidence: evidence/2026-10-04-camera-controls-final-build.log. A preceding incremental
+run built the APK but failed existing test references; a forced rebuild passed
+without changing those tests. Stale/concurrent outputs are suspected, not confirmed.
+APK SHA256: D5FB2A350B3125E65DF487C81BA2D0C0E637321447688699DBBF808F650C23B0.
+Physical effects, camera-service rejection, LAN/USB cadence, near/far focus and
+torch/lock behavior are NOT RUN. No measured latency/performance improvement or
+absence of device regressions is claimed. Existing unrelated dirty changes remain;
+no commit/push. Next: install the new APK and follow TESTING.md phone-controls gate
+on supported rear/front routes while comparing the real OBS image. D-027 records
+scope and ARCHITECTURE.md records ownership.
+
+## 2026-10-04 — User confirms corrected audio sounds good
+
+After installing the continuous-phase converter correction, user reports
+"audio is now good." This confirms improved audible quality on the current
+physical setup. Exact listening content, duration and external microphone routing
+were not specified; do not infer sustained church/music, long-run A/V sync,
+external-input or multicamera qualification. Retain the current converter and
+all prior evidence. No additional runtime changes, commit or push.
+
+## 2026-10-04 — Continuous audio conversion correction installed
+
+User authorized converter correction. AudioConverter preserves interpolation phase
+across 480-sample blocks, estimates rate over 100-block/roughly one-second windows,
+and limits estimated drift to +/-2,000 ppm and rate changes to 20 ppm per window.
+Each source advances a continuous 48 kHz output timeline anchored to its shared
+video clock. Session changes, stale/invalid input and loss reset phase/timeline;
+short-loss concealment remains bounded at 100 ms. Existing 100 ms freshness and
+timeline-skew checks remain. No Android/transport-format or queue-size changes.
+
+Actual C++ fidelity test: clean 1 kHz PCM preserved exactly under alternating
+500 us timestamp error; +/-200 ppm drift over 120 s has 2.000/-1.979 ms output
+duration error, with bounded blocks and finite samples; mute and reset pass.
+Shared A/V clock regression passes. Real libobs A/V integration passes source
+isolation, tone/silence, drift adjustment, induced packet loss, stream restart,
+157 distinct video frames, and idle/partial read removal/shutdown. Native build
+and diff checks pass. These are host proofs, not device fidelity or long-run sync.
+
+Complete staged package installed with OBS verified closed, prior install backed
+up under build_vs2026/install-backups/20261004-continuous-audio-d2cb0126, and all
+staged/installed file hashes matched. Evidence: 2026-10-04-continuous-audio-*.
+Next: reopen OBS and record isolated CamSure speech/keyboard using current APK
+and Music mode; actual clean sound and church acceptance remain OPEN. Original
+evidence retained; no commit/push.
+
+## 2026-10-04 — Distorted OBS recording and resampler fidelity audit
+
+Resumed user-requested investigation. Original MP4 preserved; decoded 24.5547 s
+stereo AAC recording into local evidence PCM. Peak -6.483 dBFS, no full-scale
+samples, no NaN/Inf; no pronounced fixed-480-sample derivative concentration
+(phase maximum/median 1.114). These do not exclude earlier analog/OEM distortion,
+other sample periodicity or AAC/mixer effects. Numerical inspection is not listening.
+Left/right differ; current saved OBS scene has additional unmuted sources, but
+their contribution during the recording is unconfirmed. No filters saved on the
+primary CamSure source. Current scene configuration is not historical recording proof.
+
+Offline model of the exact current per-block conversion on clean 1 kHz PCM:
+zero timestamp jitter gives fitted-tone residual -93.75 dB; alternating 100 us
+timestamp error gives -16.34 dB; 500 us gives +1.67 dB. This establishes conversion
+jitter sensitivity, not measured device jitter or the recording's distortion cause.
+Fixtures/results: evidence/2026-10-04-resampler-fidelity.py and matching JSON.
+Recording analysis: evidence/2026-10-03-distorted-obs-audio.analysis.json.
+
+Next correction must preserve continuous resampling phase and estimate slow sample
+clock drift across multiple blocks instead of stretching each block from noisy PTS.
+Add before/after PCM evidence and timestamp-jitter/drift/music-fidelity regressions
+alongside existing bounded loss/session/lifecycle checks. Actual distortion location,
+physical clean sound and church acceptance remain OPEN. No production edits or
+package installation in this audit; no commit/push.
+
+## 2026-10-03 — Audio fidelity failure in speech and instruments
+
+User reports distortion in speech and especially music/instruments; church use
+requires clean capture. 171837 Xiaomi USB report: 52.04 s, SSRC 2808141428,
+VOICE_RECOGNITION music fallback because raw capability unsupported. Peak 26,173
+of 32,768, near-full-scale samples zero; 5,126 audio blocks sent with no sender,
+queue or clock drops. This does not exclude analog/OEM distortion or OBS gain.
+Current OBS log 2026-10-03 17-08-49 shows native audio dropped counter stable at
+96 and concealment zero over 17:17:43–17:18:32 on the active automatic pipe;
+counters are lifetime, not uniquely tagged by SSRC. No new native drop evidence.
+
+Music mode has NOT resolved user-reported distortion. Native AudioSession currently
+performs independent linear resampling of each 480-sample block from adjacent PTS
+differences; continuity/spectral fidelity under timestamp jitter is not tested.
+Next investigate signal integrity with captured input/output PCM, sustained tones,
+and jitter/drift regression before replacing conversion. A short distorted OBS
+recording is needed to characterize actual sound; counters alone cannot do that.
+No runtime changes, commit or push. Church audio acceptance remains OPEN.
+
+## 2026-10-03 — USB discovery OBS package installed
+
+User reported old OBS USB help and receiver exit 2 (peer subnet validation).
+Installed DLL/receiver hashes differed from the staged update. User closed OBS;
+the staged bin/data package was copied to ProgramData/obs-studio/plugins/obs-camsure.
+Installed native DLL, receiver DLL and apphost hashes match the staged artifacts.
+Reopen OBS, choose the actual tethering adapter, disable Advanced manual settings
+for automatic peer resolution (legacy saved manual peers are preserved), and use
+the updated Android APK. Physical discovery/video acceptance remains OPEN.
+## 2026-10-03 — USB connection without manual IP entry
+
+Authorized USB setup simplification implemented under D-026. Android automatically
+probes candidate tethering links when USB is selected or foreground resumes; Find PC
+refreshes named choices. One receiver selects automatically; multiple receivers
+require selection. Normal USB address/port fields move behind Advanced. OBS retains
+explicit adapter selection by name and resolves the phone from a validated unique
+gateway; legacy saved manual peers remain supported. Windows responds to a separate
+nonce-correlated UDP 5003 discovery query with receiver name/media port, filtering
+interface and peer. No media/codec/buffering/audio path changes or firewall edits.
+
+Validation PASS: Android assembleDebug, all 16 unit tests and lintDebug; receiver
+publish/self-tests including host broadcast and simultaneous receiver replies;
+native build; real receiver process lifecycle/collision tests; managed OBS properties
+Start/Stop/locks/Advanced visibility/save-load tests; isolated synthetic RTP-to-OBS
+regression with 135 distinct frames, stop-clear/restart and ten idle/partial teardown
+cycles. First synthetic attempt failed its distinct observed-frame threshold despite
+130 decoded/submitted frames; preserved separately. Its cause is UNCONFIRMED; the
+isolated rerun passes without media changes. Package staged locally and artifact
+hashes recorded in evidence/2026-10-03-usb-discovery-artifact-hashes.txt. Host discovery tests use the
+PC as both endpoints and do not prove Android tethering behavior. Physical UI,
+firewall/OEM discovery, USB ten-minute regression, cable recovery and LAN regression
+remain OPEN. Next slice: install the prepared APK/package and run the simplified
+USB physical checklist. Unrelated pre-existing working-tree changes preserved.
+No commit/push and no system installation performed.
+
+
+## 2026-10-02 — Music microphone capture option
+
+User reports speech sounds fine but keyboard through a separate speaker distorts;
+OBS monitoring is off. Acoustic overload, processing and conversion are not yet
+isolated. Authorized capture-path correction adds persisted Music capture option,
+locked during streaming. Default existing MIC path remains available. Music uses
+UNPROCESSED only when Android reports support, otherwise explicitly reports
+VOICE_RECOGNITION fallback, following official Android media guidance. No automatic
+retry to another source on setup failure and no assumption of OEM raw fidelity.
+Capture report names processing source plus peak PCM magnitude and near-full-scale
+sample count (>=32700), which indicates possible clipping, not proof of its cause.
+PCM format, routing, timestamps, transport and OBS conversion are unchanged.
+Android build, 13 existing unit tests, lint and diff checks passed. Keyboard
+listening/music fidelity remains unverified; no commit/push.
+Reference: https://developer.android.com/media/platform/mediarecorder
+
+## 2026-10-02 — USB audio route-cadence physical retest
+
+User supplied 062115 export after cadence correction. Xiaomi rear 1080p30/8 Mbps,
+mic ON, 291.56 seconds (4 min 52 s), SSRC 1602449795. CPU average 58.14%, peak
+70.43%, versus prior ON average 85.00%/peak 90.81%. All 8,738 completed video AUs
+sent; zero in-flight stale, queue overflow/expiry, recovery-flush and keyframe-wait
+drops, zero send failures. Capture/encoder each estimate one missing frame; about
+30.00 fps. Audio sent 29,066 blocks with zero overflow/expiry/invalid-clock drops.
+Maximum socket call 17.474 ms (previous 40.447), AU work 80.372 ms (101.712),
+dequeued age 41.334 ms (50.475). Inter-packet maximum 216.532 ms includes normal
+idle/production delay and cannot alone locate a displayed stutter.
+
+This run supports reduced sender pressure after the scoped correction; it does not
+prove receiver delivery, audible continuity or absence of OBS stutters. Receiver
+counters absent; user's viewing/listening observations pending. Different initial
+temperature/run duration limit strict causal comparison. No commit/push; original
+exports untouched. Summary: evidence/2026-10-02-usb-audio-route-cadence-retest.json.
+
+## 2026-10-02 — Bounded audio USB route validation
+
+User authorized audio sender route-check cadence correction. Validate the explicit
+USB link before binding, then run full interface/route checks at 100 ms intervals
+on the audio sender, including idle polls, matching video's established cadence.
+Loss still stops audio; sockets stay bound to the selected link/peer without fallback.
+Checks are subject to worker scheduling and are not a hard real-time loss deadline.
+Capture, timestamps, transport framing and queue limits are unchanged. This reduces
+repeated enumeration; CPU/stutter improvement remains a physical hypothesis.
+Retest one 4-minute USB mic-on run at the same 1080p30/8 Mbps settings and preserve
+phone export plus receiver/OBS details. Android build, 13 existing unit tests, lint
+and diff checks passed. Existing evidence retained; no commit/push.
+
+## 2026-10-02 — Paired USB microphone OFF/ON evidence
+
+User identifies 060618 export as OFF, 061054 as ON. Both Xiaomi rear 1080p30,
+8 Mbps VBR with preview. OFF: 177.44 s, CPU average 50.07%, 5,315 AUs all sent,
+zero capture estimates/stale/recovery drops; max socket 10.241 ms, AU work
+50.224 ms, dequeued age 22.567 ms. ON: 259.84 s, CPU 85.00%, 7,786 AUs
+completed/7,756 sent, one capture estimate, one in-flight stale drop, two recovery
+flushes, 27 keyframe-wait drops; socket 40.447 ms, AU work 101.712 ms, dequeued
+age 50.475 ms. Audio sent 25,889 blocks with zero overflow/expiry/clock drops.
+No receiver evidence; no delivery or audible-sync claim. ON is longer and warmer,
+so the association does not isolate causation. Max inter-packet gap 888.619 ms
+includes recovery waiting, not a pure scheduling measurement.
+
+Inspection finds audio runs full USB interface/route enumeration on each roughly
+10 ms sender iteration, unlike bounded video checks. Next bounded correction:
+use the established periodic validation cadence for audio while preserving explicit
+binding, no fallback and fail-closed loss detection; then repeat matched duration.
+No code changes in this comparison. Evidence preserved in
+evidence/2026-10-02-usb-mic-off-on-comparison.json; no commit/push.
+
+## 2026-10-02 — Paired USB delay diagnostics prepared
+
+User authorized targeted microphone OFF/ON investigation. Android export adds
+senderTiming: socket-call maximum/calls over 10 ms, AU work maximum, dequeued age
+maximum and inter-packet gap maximum, using per-session bounded atomic counters.
+Audio report splits overflowDrops and expiredDrops from invalidClockBlocks.
+Packet format, queue limits, video recovery and transport selection are unchanged.
+Wall durations include descheduling; inter-packet gaps include normal idle periods.
+No causal claim or runtime optimization is made. AUDIO_TESTING.md gives two-minute
+OFF/ON runs, identical settings, SSRC correlation and receiver/OBS evidence guidance.
+Android build, 13 existing unit tests, lint and diff checks passed. Physical paired
+runs remain pending; local evidence preserved, no commit/push.
+
+## 2026-10-02 — USB retest with reported drops
+
+User export camsure-usb-network-20261002-055523.json: 76.88 seconds, SSRC
+167184987. Audio ended normally, 7,478 blocks sent, 122 dropped, zero invalid-clock
+blocks, measured capture 47,999.48 Hz. These drops reflect queue overflow or expiry
+(not split by the current counters); 122 blocks represent 1.22 seconds of PCM,
+without identifying their distribution or OBS audible duration. Prior clock-stop
+did not recur in this run; this does not establish long-run recovery qualification.
+
+Video: 2,296 completed AUs, 2,240 sent, two capture/encoded missing-frame estimates,
+three in-flight stale drops, 11 queued recovery flushes and 42 keyframe-wait drops.
+Sender queue high-water age 99 ms at its 100 ms limit; send failures zero. These
+establish local sender freshness/recovery pressure, not USB packet loss or an exact
+OBS stutter count. Receiver evidence absent. User noticed video stutters; audible
+audio gaps are uncertain. Next: split audio overflow/expiry counters and correlate with
+receiver/native evidence for this SSRC. No runtime changes, commit or push.
+See evidence/2026-10-02-usb-audio-video-drops-summary.json.
+
+## 2026-10-02 — Physical audio confirmation and USB capture-clock stop
+
+User confirmed microphone sound after requesting SENSOR encoder timestamps.
+Subsequent Xiaomi USB export (05:48:45 local) reports audio stopped for invalid
+microphone clock, 2,003 blocks sent, zero sender queue drops, captureHz 47,950.08.
+Video continued: 39.50-second run, 1,176 AUs, zero sender failures; receiver evidence
+is absent. Sender counters do not establish when sound stopped at OBS. The combined
+clock check cannot distinguish backward PTS from excessive boot-clock age in this
+export. No USB packet-loss diagnosis is justified.
+
+Capture now discards invalid timestamp blocks, permits at most two consecutive
+seconds of invalid clock before stopping, and reports PTS delta, age, hardware frame
+position and read count on failure. Valid PTS/age requirements and bounded queues
+remain; no timestamps are fabricated. Physical recovery/USB listening and long-run
+sync require retest. Android build, 13 existing tests, lint and diff checks passed.
+See evidence/2026-10-02-usb-audio-stop-summary.json. No commit/push.
+
+## 2026-10-02 — Explicit encoder timestamp domain for audio
+
+Phone screenshot reports 0/8 matches and encoder age 48,250,436 ms. Permission and
+REALTIME sensor-source checks passed. Android documents default encoder outputs as
+MONOTONIC, which cannot match REALTIME sensor metadata directly; the earlier audio
+gate incorrectly assumed that match. Audio-enabled encoder outputs now request
+TIMESTAMP_BASE_SENSOR on API 33+, retaining all runtime checks and unchanged
+video-only configuration. Android build, 13 existing unit tests and lint passed.
+Older APIs keep existing behavior and fail closed if
+unqualified. Physical audio/sync remains open; no claim that silence is fixed yet.
+Reference: https://developer.android.com/reference/android/hardware/camera2/params/OutputConfiguration
+
+## 2026-10-02 — Audio startup rejection diagnosis
+
+User reports silence with the combined camera/encoder-clock-or-permission rejection.
+Cause on the phone remains unconfirmed. Qualification now reconciles bounded camera
+and encoder timestamp histories in either callback order, avoiding permanently lost
+matches when capture-result delivery follows output. Existing REALTIME, eight-match,
+2 us and 500 ms gates remain. Android reports each failed condition separately,
+including permission, source, match count and encoder age. Physical retest required;
+this does not establish audible audio or synchronization. Android build, 13 existing
+unit regressions, lint and diff checks passed. No commit/push.
+
+## 2026-10-02 — Simplified microphone picker
+
+Built-in endpoints appear as one Phone microphone option. Virtual/non-microphone
+input types are hidden; detected external inputs remain separate. Auto uses Android
+default recording routing and verifies the actual route each block. Explicit external
+choices retain exact-route checks; absent or ambiguous saved inputs require selection.
+Old built-in fingerprints migrate to Phone microphone. Capture status names the route.
+Android build, 13 existing unit tests and lint passed; physical picker/routing/listening
+acceptance remains open. No commit/push; local evidence preserved.
+
+## 2026-10-01 — Optional per-camera microphone into OBS
+
+**Status: IMPLEMENTED / HOST VERIFIED / INSTALLED; physical audio acceptance OPEN.**
+User authorized the proposed audio slice on `main` at `57afffb` after recommending audio
+within each CamSure Camera source. No commit/push. Existing local logs, JSON and
+captures were preserved. Visible two-camera video drops remain unresolved; Wi-Fi
+band is unconfirmed and no packet-loss or sustained multicamera claim is added.
+
+Android adds optional detected microphone selection, runtime permission, persisted
+enable/mute and unique capability-fingerprint restoration, actual route checking,
+live mute and audio-specific errors. Foreground run owns 48 kHz mono PCM capture
+and a separate bounded sender. Camera REALTIME metadata and repeated sensor/encoder
+PTS matches qualify the audio clock before AudioRecord starts. BOOTTIME timestamp/
+sample-position pairs preserve sample origin; read-completion time is not substituted.
+Audio failure keeps video running; Stop ends audio before encoder drain. Worker
+joins have bounded fallback release and report cleanup failure explicitly.
+
+Receiver demultiplexes audio on the existing per-source UDP port, checks active
+video SSRC and peer IP, and starts its separate PCM bridge only on valid audio.
+Queue is 10 blocks / 100 ms with a 30 ms jitter wait. Native per-source audio pipe and shared
+clock preserve timing across video decoder recovery; IPC/session changes re-anchor.
+Bounded PCM duration conversion compensates sample-clock drift; loss conceals silence.
+OBS gets audio within the existing native source with its normal mixer controls.
+Audio is off by default on both ends; H.264 packet/AU v1 and audio-disabled video
+timing remain compatible. D-025/ARCHITECTURE.md describe ownership and bounds.
+
+**Verification:** Android assembleDebug, all 13 existing unit tests and lintDebug
+PASS (0 lint errors, 30 localization/deprecation warnings); diff check PASS. Receiver
+build/self-tests PASS exact PTS/epoch, owned PCM, malformed/foreign-source rejection,
+real-pipe reorder/duplicate/late/stale handling, cancellation, and previous USB/H.264
+checks. Native build and shared-clock tests PASS. Final synthetic A/V probe captures
+592 blocks: 494 tone / 98 silence, 55 sample-duration adjustments under 200 ppm simulated drift,
+157 shared-timeline samples and 0 blocks in an unrelated source; 159 distinct video frames.
+Native audio reports 86 drops across the deliberate startup/restart scenario and 2401
+concealed samples; no zero-drop or physical sound claim. Video-only probe passes 159
+frames. Receiver lifecycle, concurrent managed-source isolation and four-source
+diagnostic/GPU/save-load regressions PASS. Audio partial-header removal is covered.
+The fixture was corrected for Windows sleep granularity and asynchronous callback
+ordering; stricter playback-age limits were retained. Short synthetic timing checks
+are not calibrated A/V or long-running device-drift measurements.
+
+**Evidence:** evidence/2026-10-01-audio-android-build-tests.log,
+audio-native-build.log, audio-native-av-probe.log, audio-video-only-regression.log,
+audio-receiver-self-test.log, audio-clock-tests.log, audio-receiver-lifecycle.log,
+audio-managed-pair-regression.log and audio-diagnostic-regression.log (all prefixed
+2026-10-01- in evidence/). Updated receiver publish and complete package stage pass.
+
+**Installation:** OBS verified closed; previous package backed up under
+plugins/obs-camsure/build_vs2026/install-backups/20261001-audio-0d9e00cb/.
+Installed complete CamSure package in C:/ProgramData/obs-studio/plugins/obs-camsure;
+every installed file matches stage. Hash evidence:
+evidence/2026-10-01-audio-installed-package-hashes.txt. No OBS core DLL, scene or
+profile changed. APK SHA256 B82ACFCAAFB8AB1E28CDD3648A9A363D82CDDE248324DEBB84A52DD2707923AA.
+No ADB device is attached, so APK installation and microphone operation are NOT RUN.
+
+**Next:** Follow AUDIO_TESTING.md: install APK, enable microphone on both ends,
+listen/record built-in and supported detected external input, test permission,
+mute/hot-plug/foreground/restart, record 30 min clap/lip-sync drift, and independently
+test two-phone audio. Unknown camera clock sources, Bluetooth, stereo/alternate
+rates, long-run drift, real LAN/USB audio and listening remain unqualified.
+
 ## 2026-10-01 — OBS connection usability / managed receiver
 
 **Status: implemented; source/build/host tests PASS; physical/frontend acceptance OPEN.**
@@ -1556,3 +2365,51 @@ SSRC/gap/bridge counters prevent assigning all discrepancies to packet loss.
 See evidence/2026-10-01-two-camera-visible-drops-analysis.md and preserved JSON/
 CamSure-only OBS excerpt. Isolate verified5GHz single-device versus two-device
 runs before changing buffering or adding controls. No implementation change here.
+
+## 2026-10-04 — Phone zoom control
+
+Implemented; physical acceptance OPEN. Expand camera tools for zoom slider and
+requested ratio. Uses selected camera advertised ratio on API30+ or crop fallback;
+physical-output routes explicitly unavailable pending qualification. Live repeating
+request updates coalesce without camera/encoder restart. Same-route Stop/Start
+retains request; route change resets. Request rejection is visible without failing
+video. JSON samples requested/reported ratio and crop. Existing dirty work preserved.
+Android build/unit tests/lint passed; final telemetry rebuild recorded in
+evidence/2026-10-04-zoom-build-tests.log. Physical UI/Camera2/OBS zoom and cadence
+regression NOT RUN; next gate is TESTING.md phone zoom qualification.
+
+## 2026-10-04 — OBS-side zoom installed
+
+**Status: IMPLEMENTED and host-tested; physical acceptance OPEN.** User explicitly
+authorized OBS zoom. Each CamSure source now exposes capability-derived Camera
+zoom, Reset zoom and requested/submitted/reported status. Phone-initiated TCP on
+the selected numeric media port is routed through a separate per-source local
+duplex pipe; peer/SSRC/epoch/connection nonce isolate commands. One latest pending
+value and bounded I/O keep controls separate from media. Saved scene zoom never
+replays on startup/reconnect. Unsupported routes disable zoom; failures leave
+video/audio running. D-028/ARCHITECTURE.md/TESTING.md document bounds and scope.
+
+Validation PASS: fresh Android assembleDebug, 18 unit tests (including 2 shared
+wire/malformed zoom tests), lintDebug (0 errors, 35 warnings); receiver self-tests
+with real local TCP/IPC, ACK/rejection, wrong-session/range/NaN rejection, partial
+read cleanup and reconnect without replay; actual libobs zoom slider/range/scene
+initialization/ACK/two-source/destruction test; managed receiver pair startup/
+Stop/restart/duplicate/save-load/cleanup; synthetic video/audio regression with
+133 distinct GPU-observed frames, induced RTP loss, restart and ten idle/partial
+source removals. Android first checks hit a primitive-array helper compile issue
+in concurrent camera-control edits, then stale incremental test classpaths; the
+final full no-cache/non-incremental build passes. No physical regression result
+or response-latency measurement is claimed.
+
+Updated receiver published, plugin staged and copied into the existing ProgramData
+CamSure plugin folder while OBS was closed. Installed plugin, receiver and five
+DLL dependency hashes match stage. Matched Android APK remains at
+apps/android/app/build/outputs/apk/debug/app-debug.apk. Evidence: 2026-10-04-remote-
+zoom-{android-build,receiver-tests,native-build,obs-test,managed-pair,av-regression,
+receiver-publish,stage}.log and remote-zoom-installed-hashes.txt under evidence/.
+Existing focus/exposure/audio and other dirty work preserved; no commit/push.
+
+Next: install the matched APK, start OBS receiver/phone and qualify actual framing,
+LAN/USB TCP firewall behavior, older-API crop fallback, visible cadence/audio and
+two-phone isolation using TESTING.md. No firewall rule was changed, and remote
+focus/exposure/dock implementation remains a separate slice.

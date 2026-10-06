@@ -1,0 +1,2 @@
+PASS: simulated USB selection/ambiguity/subnet, peer isolation, host bind, LAN defaults, generation/discontinuity, retired SSRC and 100ms expiry. No physical USB claim.
+PASS: exact PTS, owned AU, cached SPS/PPS, FU-A, sequence loss/discontinuity, stream restart isolation.

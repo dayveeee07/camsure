@@ -27,6 +27,27 @@ internal sealed record UsbNetworkSelection(string AdapterId, string AdapterName,
         return selected;
     }
 
+    internal static IPAddress ResolvePeer(string id, IPAddress address)
+    {
+        var adapter = NetworkInterface.GetAllNetworkInterfaces().SingleOrDefault(n => n.Id == id);
+        var gateways = adapter?.GetIPProperties().GatewayAddresses.Select(g => g.Address).Where(Usable).Distinct().ToArray() ?? [];
+        if (gateways.Length != 1) throw new ArgumentException("Cannot identify the tethering phone. Enter its IPv4 in Advanced.");
+        Select(Enumerate(), id, address, gateways[0]);
+        var routes = NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses.Where(a => Usable(a.Address))
+                .Select(a => new UsbNetworkSelection(n.Id, n.Name, a.Address, a.PrefixLength))).ToArray();
+        return ResolvePeer(routes, id, address, gateways);
+    }
+
+    internal static IPAddress ResolvePeer(IEnumerable<UsbNetworkSelection> candidates, string id, IPAddress address, IPAddress[] gateways)
+    {
+        if (gateways.Length != 1) throw new ArgumentException("Tethering gateway is absent or ambiguous.");
+        var inventory = candidates.ToArray();
+        var selected = Select(inventory, id, address, gateways[0]);
+        if (inventory.Any(c => c.AdapterId != id && c.PrefixLength is >= 1 and <= 30 && c.Contains(gateways[0])))
+            throw new ArgumentException("Tethering gateway overlaps another adapter. Use an unambiguous link.");
+        return gateways[0];
+    }
     private bool Contains(IPAddress peer)
     {
         var local = Address.GetAddressBytes(); var remote = peer.GetAddressBytes();

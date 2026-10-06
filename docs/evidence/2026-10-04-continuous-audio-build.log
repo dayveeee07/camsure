@@ -1,0 +1,66 @@
+CMake is re-running because E:/Game Development/Apps/CamSure/plugins/obs-camsure/build_vs2026/CMakeFiles/generate.stamp is out-of-date.
+  the file 'E:/Game Development/Apps/CamSure/plugins/obs-camsure/CMakeLists.txt'
+  is newer than 'E:/Game Development/Apps/CamSure/plugins/obs-camsure/build_vs2026/CMakeFiles/generate.stamp.depend'
+  result='-1'
+-- Selecting Windows SDK version 10.0.26100.0 to target Windows 10.0.26200.
+-- Setting up Pre-Built obs-deps (x64)
+-- Setting up Pre-Built obs-deps (x64) - skipped
+-- Setting up Pre-Built Qt6 (x64)
+-- Setting up Pre-Built Qt6 (x64) - skipped
+-- Setting up OBS sources (x64)
+-- Setting up OBS sources (x64) - done
+-- Configure OBS sources (x64)
+CMake Warning (dev) at cmake/finders/FindDetours.cmake:65 (message):
+  Failed to find detours version.
+Call Stack (most recent call first):
+  plugins/win-capture/graphics-hook/CMakeLists.txt:3 (find_package)
+This warning is for project developers.  Use -Wno-dev to suppress it.
+
+CMake Warning at plugins/win-dshow/virtualcam-module/CMakeLists.txt:14 (message):
+  Empty Virtual Camera GUID set.
+
+
+                      _                   _             _ _       
+                 ___ | |__  ___       ___| |_ _   _  __| (_) ___  
+                / _ \| '_ \/ __|_____/ __| __| | | |/ _` | |/ _ \ 
+               | (_) | |_) \__ \_____\__ \ |_| |_| | (_| | | (_) |
+                \___/|_.__/|___/     |___/\__|\__,_|\__,_|_|\___/ 
+
+OBS:  Application Version: 31.1.1 - Build Number: 31
+==================================================================================
+
+
+------------------------       Enabled Features           ------------------------
+ - Direct3D 11 renderer
+ - OpenGL renderer
+------------------------       Disabled Features          ------------------------
+ - Plugin Support
+ - User Interface
+----------------------------------------------------------------------------------
+-- Configure OBS sources (x64) - done
+-- Build OBS sources (Debug - x64)
+-- Build OBS sources (Debug - x64) - done
+-- Build OBS sources (Release - x64)
+-- Build OBS sources (Reelase - x64) - done
+-- Install OBS sources (x64)
+-- Install OBS sources (x64) - done
+-- Configuring done (13.9s)
+-- Generating done (0.6s)
+-- Build files have been written to: E:/Game Development/Apps/CamSure/plugins/obs-camsure/build_vs2026
+MSBuild version 18.9.1+a81b43525 for .NET Framework
+
+  audio-session.cpp
+     Creating library E:/Game Development/Apps/CamSure/plugins/obs-camsure/build_vs2026/RelWithDebInfo/obs-camsure.lib and object E:/Game Development/Apps/CamSure/plugins/obs-camsure/build_vs2026/RelWithDebInfo/obs-camsure.exp
+  Generating code
+  Finished generating code
+  obs-camsure.vcxproj -> E:\Game Development\Apps\CamSure\plugins\obs-camsure\build_vs2026\RelWithDebInfo\obs-camsure.dll
+  	Copy obs-camsure to rundir	Copy obs-camsure resources to rundir
+  camsure-audio-clock-test.vcxproj -> E:\Game Development\Apps\CamSure\plugins\obs-camsure\build_vs2026\RelWithDebInfo\camsure-audio-clock-test.exe
+  Building Custom Rule E:/Game Development/Apps/CamSure/plugins/obs-camsure/CMakeLists.txt
+  audio-converter.cpp
+  Generating code
+  Finished generating code
+  camsure-audio-converter-test.vcxproj -> E:\Game Development\Apps\CamSure\plugins\obs-camsure\build_vs2026\RelWithDebInfo\camsure-audio-converter-test.exe
+  camsure-decoder-test.vcxproj -> E:\Game Development\Apps\CamSure\plugins\obs-camsure\build_vs2026\RelWithDebInfo\camsure-decoder-test.exe
+  camsure-lifecycle-test.vcxproj -> E:\Game Development\Apps\CamSure\plugins\obs-camsure\build_vs2026\RelWithDebInfo\camsure-lifecycle-test.exe
+  camsure-receiver-process-test.vcxproj -> E:\Game Development\Apps\CamSure\plugins\obs-camsure\build_vs2026\RelWithDebInfo\camsure-receiver-process-test.exe

@@ -1,5 +1,8 @@
 package com.camsure.profiler
 
+import com.camsure.profiler.ui.selectExposureTool
+import com.camsure.profiler.ui.CameraRulerSlider
+
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
@@ -14,6 +17,7 @@ import android.widget.ArrayAdapter
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -51,8 +55,8 @@ class MainActivity : Activity() {
     private lateinit var reportText: TextView
     private lateinit var content: LinearLayout
     private lateinit var phase3Routes: Spinner
-    private lateinit var highResolutionTrial: android.widget.CheckBox
-    private lateinit var exact1080Trial: android.widget.CheckBox
+    private lateinit var highResolutionTrial: android.widget.CompoundButton
+    private lateinit var exact1080Trial: android.widget.CompoundButton
     private lateinit var phase4DiscoveredReceivers: Spinner
     private lateinit var phase4ReceiverIp: EditText
     private lateinit var phase4DiscoveryButton: Button
@@ -81,6 +85,12 @@ class MainActivity : Activity() {
     private lateinit var usbStatus: TextView
     private var usbCandidates = emptyList<com.camsure.profiler.phase4.UsbNetworkLink>()
     private var receiverDiscovery: NsdReceiverDiscovery? = null
+    private var usbDiscovery: com.camsure.profiler.phase4.UsbReceiverDiscovery? = null
+    private var usbReceivers = emptyList<com.camsure.profiler.phase4.UsbReceiver>()
+    private lateinit var usbPc: Spinner
+    private lateinit var usbManual: android.widget.CompoundButton
+    private lateinit var usbAdvanced: LinearLayout
+    private lateinit var manualAddress: LinearLayout
     private var discoveredReceivers: List<DiscoveredReceiver> = emptyList()
     private var selectedDiscoveredReceiver: DiscoveredReceiver? = null
     private lateinit var phase4ReceiverChoices: ArrayAdapter<ReceiverChoice>
@@ -95,13 +105,279 @@ class MainActivity : Activity() {
     private lateinit var homeStatus: TextView
     private lateinit var cameraTools: LinearLayout
     private lateinit var cameraToolsButton: Button
+    private lateinit var zoomSlider: CameraRulerSlider
+    private lateinit var zoomLabel: TextView
+    private var selectedZoom = 1f
+    private var selectedControls = com.camsure.profiler.control.CameraControlValues()
+    private lateinit var focusLabel: TextView
+    private lateinit var focusSlider: CameraRulerSlider
+    private lateinit var autoFocusButton: Button
+    private lateinit var focusLockButton: Button
+    private lateinit var isoLabel: TextView
+    private lateinit var isoSlider: CameraRulerSlider
+    private lateinit var shutterText: TextView
+    private lateinit var shutterSlider: CameraRulerSlider
+    private lateinit var exposureLabel: TextView
+    private lateinit var exposureSlider: CameraRulerSlider
+    private lateinit var exposureLockButton: Button
+    private lateinit var whiteBalanceLockButton: Button
+    private lateinit var torchButton: Button
+    private lateinit var controlStatus: TextView
+    private lateinit var lensButton: Button
+    private lateinit var lensChoices: LinearLayout
+    private var renderedLensRoutes: List<CameraRoute> = emptyList()
+    private var pendingLiveLens: CameraRoute? = null
+    private fun showLensChoices() {
+        if (!foreground || activityDestroyed || cameraRoutes.isEmpty()) return
+        activeTool = if (activeTool == "lens") null else "lens"
+        renderToolReadouts()
+    }
+
+    private fun chooseLens(route: CameraRoute) {
+        if (!foreground || activityDestroyed || previewStopping || pendingLiveLens != null || route == selectedCameraRoute) return
+        if (isStreamActive()) {
+            if (normalRun && phase3Snapshot.state == "running") switchLiveLens(route)
+        } else {
+            phase3Routes.setSelection(cameraRoutes.indexOf(route))
+            selectIdleCameraRoute(route)
+        }
+    }
+
+    private fun renderLensChoices() {
+        if (!::lensChoices.isInitialized) return
+        if (renderedLensRoutes != cameraRoutes) {
+            renderedLensRoutes = cameraRoutes.toList()
+            lensChoices.removeAllViews()
+            cameraRoutes.forEach { route ->
+                val identity = if (route.physicalCameraId != null) "P${route.physicalCameraId}"
+                    else if (route.label.contains(" · front")) "Front ${route.cameraId}"
+                    else if (route.label.contains(" · rear")) "Rear ${route.cameraId}" else route.cameraId
+                lensChoices.addView(overlayButton("") { chooseLens(route) }.apply {
+                    tag = route
+                    textSize = 12f
+                    isAllCaps = false
+                    minWidth = dp(72); minimumWidth = dp(72)
+                    setPadding(dp(8), 0, dp(8), 0)
+                    text = "${route.focalLengthLabel ?: identity}\n$identity"
+                    setCompoundDrawablesWithIntrinsicBounds(0, 0, 0, R.drawable.ic_camera_lens)
+                    compoundDrawablePadding = dp(3)
+                }, LinearLayout.LayoutParams(-2, dp(64)))
+            }
+        }
+        val live = isStreamActive()
+        for (index in 0 until lensChoices.childCount) {
+            val button = lensChoices.getChildAt(index) as Button
+            val route = button.tag as CameraRoute
+            val selected = route == selectedCameraRoute
+            button.isEnabled = !previewStopping && pendingLiveLens == null &&
+                (!live || (normalRun && phase3Snapshot.state == "running"))
+            button.isSelected = selected
+            button.compoundDrawables[3]?.mutate()?.alpha = if (selected) 255 else 100
+            button.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+            button.setTextColor(if (selected) android.graphics.Color.WHITE else 0x99FFFFFF.toInt())
+            button.contentDescription = "${route.focalLengthLabel ?: "Focal length unavailable"}, ${route.label}" +
+                if (selected) ", selected" else ", tap to select"
+        }
+    }
+
+    private fun selectIdleCameraRoute(route: CameraRoute?) {
+        if (isStreamActive()) return
+        val changed = route != selectedCameraRoute
+        if (changed) {
+            refreshPhase3Plans(route)
+            stopPreview { ensurePreview() }
+        } else ensurePreview()
+        renderPhase3()
+        saveSettings()
+    }
+
+    private fun switchLiveLens(route: CameraRoute) {
+        // Reject unsupported modes before interrupting the working stream.
+        val supported = try {
+            CameraEncoderExperimentDiscovery.discoverDirectModes(this, route,
+                include4k = highResolutionTrial.isChecked && !exact1080Trial.isChecked,
+                trial1080 = exact1080Trial.isChecked).any {
+                it.width == phase3Snapshot.width && it.height == phase3Snapshot.height
+            }
+        } catch (_: Exception) { false }
+        if (!supported) {
+            android.widget.Toast.makeText(this, "This lens cannot stream the current resolution. Stop and choose a supported mode in Settings.", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        pendingLiveLens = route
+        phase3Experiment?.stopByUser()
+        phase3Snapshot = phase3Snapshot.copy(state = "stopping", message = "Switching lens…")
+        renderPhase3()
+    }
+    private val toolTabs = linkedMapOf<String, Button>()
+    private val toolEditors = linkedMapOf<String, LinearLayout>()
+    private var activeTool: String? = null
+    private lateinit var toolEditorScroll: ScrollView
+    private var resizeTools: (() -> Unit)? = null
+    private var zoomRoute: String? = null
+    private fun cameraOwner() = if (isStreamActive()) phase3Experiment else previewRun
+    private fun zoomForRoute(): Float {
+        val key = selectedCameraRoute?.let { "${it.cameraId}/${it.physicalCameraId}" }
+        if (key != zoomRoute) { zoomRoute = key; selectedZoom = 1f; selectedControls = com.camsure.profiler.control.CameraControlValues() }
+        return selectedZoom
+    }
+    private fun renderZoom() {
+        if (!::zoomSlider.isInitialized) return
+        val owner = cameraOwner()
+        val range = owner?.zoomRange
+        if (owner?.current()?.state == "running" && !previewStopping) selectedZoom = owner.zoom
+        if (owner?.current()?.state == "running" && !previewStopping) selectedZoom = owner.zoom
+        if (owner?.current()?.state == "running" && !previewStopping) selectedZoom = owner.zoom
+        zoomSlider.isEnabled = range != null && range.upper > range.lower &&
+            owner.current().state == "running" && !previewStopping
+        zoomSlider.visibility = View.VISIBLE
+        zoomLabel.text = if (range == null) "Unavailable" else
+            String.format(java.util.Locale.US, "%.2f×", owner.zoom)
+        zoomLabel.contentDescription = "Requested zoom ${zoomLabel.text}"
+        if (range != null && range.upper > range.lower && !zoomSlider.isPressed) {
+            zoomSlider.progress = ((owner.zoom - range.lower) / (range.upper - range.lower) * 1000).toInt()
+        }
+        if (range != null) zoomSlider.labelForProgress = {
+            String.format(java.util.Locale.US, "%.1f×", range.lower + (range.upper - range.lower) * it / 1000f)
+        }
+        renderCameraControls()
+    }
+    private fun changeCameraControls(change: (com.camsure.profiler.control.CameraControlValues) -> com.camsure.profiler.control.CameraControlValues) {
+        val owner = cameraOwner() ?: return
+        owner.setCameraControls(change(owner.controls.requested))
+        selectedControls = owner.controls.requested
+        renderCameraControls()
+    }
+    private fun renderCameraControls() {
+        if (!::focusSlider.isInitialized) return
+        val owner = cameraOwner()
+        val controls = owner?.controls
+        val active = owner?.current()?.state == "running" && !previewStopping
+        val value = controls?.requested ?: selectedControls
+        if (controls != null) selectedControls = value
+        fun show(view: View, supported: Boolean) {
+            view.visibility = if (supported) View.VISIBLE else View.GONE
+            view.isEnabled = active
+        }
+        show(autoFocusButton, controls?.autofocus == true)
+        show(focusLockButton, controls?.focusLock == true)
+        show(focusSlider, controls?.maximumFocus != null)
+        show(focusLabel, controls?.autofocus == true || controls?.maximumFocus != null)
+        autoFocusButton.text = "Auto"
+        focusLockButton.text = if (value.focusLocked) "Unlock focus" else "Focus & lock"
+        focusLabel.text = value.focusDistance?.let { String.format(java.util.Locale.US, "%.2f D", it) }
+            ?: if (value.focusLocked) "LOCK" else "AUTO"
+        focusLabel.contentDescription = "Requested focus ${focusLabel.text}"
+        controls?.maximumFocus?.let {
+            if (!focusSlider.isPressed) focusSlider.progress = ((value.focusDistance ?: 0f) / it * 1000).toInt()
+            val maximum = it
+            focusSlider.labelForProgress = { position -> String.format(java.util.Locale.US, "%.1f D", maximum * position / 1000f) }
+        }
+        val manual = value.exposureMode == com.camsure.profiler.control.ExposureMode.MANUAL
+        show(isoLabel, manual && controls?.manualExposure != null)
+        show(isoSlider, manual && controls?.manualExposure != null)
+        show(shutterText, manual && controls?.manualExposure != null)
+        show(shutterSlider, manual && controls?.manualExposure != null)
+        controls?.manualExposure?.let { cap ->
+            isoLabel.text = "ISO ${value.iso ?: cap.isoMin}"
+            isoLabel.contentDescription = "Requested ${isoLabel.text}; range ${cap.isoMin} to ${cap.isoMax}"
+            val ns = value.exposureTimeNs ?: cap.timeMinNs
+            shutterText.text = "Shutter ${com.camsure.profiler.control.shutterLabel(ns)}"
+            shutterText.contentDescription = "Requested ${shutterText.text}; range ${com.camsure.profiler.control.shutterLabel(cap.timeMinNs)} to ${com.camsure.profiler.control.shutterLabel(cap.timeMaxNs)}"
+            if (!isoSlider.isPressed) isoSlider.progress = com.camsure.profiler.control.exposureSliderPosition((value.iso ?: cap.isoMin).toLong(), cap.isoMin.toLong(), cap.isoMax.toLong())
+            if (!shutterSlider.isPressed) shutterSlider.progress = com.camsure.profiler.control.exposureSliderPosition(ns, cap.timeMinNs, cap.timeMaxNs)
+            isoSlider.labelForProgress = { com.camsure.profiler.control.exposureSliderValue(it, cap.isoMin.toLong(), cap.isoMax.toLong()).toString() }
+            shutterSlider.labelForProgress = { com.camsure.profiler.control.shutterLabel(com.camsure.profiler.control.exposureSliderValue(it, cap.timeMinNs, cap.timeMaxNs)) }
+        }
+        show(exposureLabel, !manual && controls?.exposureRange != null)
+        show(exposureSlider, !manual && controls?.exposureRange != null)
+        exposureLabel.text = String.format(java.util.Locale.US, "%+.2f EV", value.exposure * (controls?.exposureStep ?: 0f))
+        exposureLabel.contentDescription = "Requested exposure ${exposureLabel.text}"
+        controls?.exposureRange?.let {
+            exposureSlider.max = it.upper - it.lower
+            if (!exposureSlider.isPressed) exposureSlider.progress = value.exposure - it.lower
+            val lower = it.lower
+            exposureSlider.labelForProgress = { position -> String.format(java.util.Locale.US, "%+.1f", (lower + position) * controls.exposureStep) }
+        }
+        show(exposureLockButton, !manual && controls?.aeLock == true)
+        show(whiteBalanceLockButton, controls?.awbLock == true)
+        show(torchButton, controls?.torch == true)
+        exposureLockButton.text = if (value.aeLock) "Unlock exposure" else "Lock exposure"
+        whiteBalanceLockButton.text = if (value.awbLock) "Unlock white balance" else "Lock white balance"
+        torchButton.text = if (value.torch) "Turn torch off" else "Turn torch on"
+        controlStatus.text = controls?.error ?: ""
+        renderToolReadouts()
+    }
+    private fun renderToolReadouts() {
+        if (!::toolEditorScroll.isInitialized) return
+        val owner = cameraOwner()
+        val controls = owner?.controls
+        val value = controls?.requested ?: selectedControls
+        val running = owner?.current()?.state == "running" && !previewStopping
+        val route = selectedCameraRoute
+        val lens = route?.focalLengthLabel ?: route?.let {
+            if (it.physicalCameraId != null) "P${it.physicalCameraId}" else it.cameraId
+        } ?: "—"
+        lensButton.visibility = if (cameraRoutes.isNotEmpty()) View.VISIBLE else View.GONE
+        lensButton.isEnabled = cameraRoutes.size > 1 && !previewStopping
+        lensButton.text = android.text.SpannableString("LENS\n$lens").apply {
+            setSpan(android.text.style.AbsoluteSizeSpan(9, true), 0, 4, 0)
+            setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), 5, length, 0)
+        }
+        lensButton.contentDescription = "Lens ${route?.focalLengthLabel ?: "Focal length unavailable"}, ${route?.label ?: "unavailable"}. " +
+            if (isStreamActive()) "Tap to switch lenses; video briefly pauses." else "Tap to switch camera routes."
+        lensButton.isSelected = activeTool == "lens"
+        lensButton.setTextColor(android.graphics.Color.WHITE)
+        renderLensChoices()
+        val supports = mapOf(
+            "lens" to cameraRoutes.isNotEmpty(),
+            "zoom" to (owner?.zoomRange?.let { it.upper > it.lower } == true),
+            "focus" to (controls?.autofocus == true || controls?.maximumFocus != null),
+            "ev" to (controls?.exposureRange != null || controls?.aeLock == true),
+            "iso" to (controls?.manualExposure != null),
+            "shutter" to (controls?.manualExposure != null),
+            "wb" to (controls?.awbLock == true), "torch" to (controls?.torch == true)
+        )
+        val values = mapOf(
+            "zoom" to String.format(java.util.Locale.US, "%.2f×", owner?.zoom ?: selectedZoom),
+            "focus" to (value.focusDistance?.let { String.format(java.util.Locale.US, "%.1f D", it) }
+                ?: if (value.focusLocked) "LOCK" else "AUTO"),
+            "ev" to (if (value.exposureMode == com.camsure.profiler.control.ExposureMode.AUTO)
+                String.format(java.util.Locale.US, "%+.1f EV", value.exposure * (controls?.exposureStep ?: 0f)) + if (value.aeLock) " · L" else "" else "AUTO"),
+            "iso" to (if (value.exposureMode == com.camsure.profiler.control.ExposureMode.MANUAL) "${value.iso}" else "M"),
+            "shutter" to (if (value.exposureMode == com.camsure.profiler.control.ExposureMode.MANUAL)
+                com.camsure.profiler.control.shutterLabel(value.exposureTimeNs ?: 1L).removeSuffix(" s") else "M"),
+            "wb" to if (value.awbLock) "LOCK" else "AUTO",
+            "torch" to if (value.torch) "ON" else "OFF"
+        )
+        if (supports[activeTool] != true) activeTool = null
+        toolTabs.forEach { (key, button) ->
+            button.visibility = if (supports[key] == true) View.VISIBLE else View.GONE
+            button.isEnabled = running
+            val title = when (key) { "wb" -> "WB"; else -> key.uppercase(java.util.Locale.US) }
+            val text = "$title\n${values[key]}"
+            button.text = android.text.SpannableString(text).apply {
+                setSpan(android.text.style.AbsoluteSizeSpan(9, true), 0, title.length, 0)
+                setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), title.length + 1, length, 0)
+            }
+            button.contentDescription = "$title, ${values[key]} requested. Tap to adjust."
+            button.setTextColor(if (key == activeTool) 0xFF59B9FF.toInt() else if (running) android.graphics.Color.WHITE else 0x80FFFFFF.toInt())
+            button.isSelected = key == activeTool
+        }
+        toolEditors.forEach { (key, view) -> view.visibility = if (key == activeTool) View.VISIBLE else View.GONE }
+        val error = controls?.error ?: owner?.zoomError
+        if (error != null) controlStatus.text = error
+        else if (activeTool == "lens") controlStatus.text = if (pendingLiveLens != null) "Switching lens…"
+            else if (isStreamActive()) "Lens changes briefly pause video and audio" else "Tap a lens to switch preview"
+        controlStatus.visibility = if (error != null || activeTool == "lens") View.VISIBLE else View.GONE
+        toolEditorScroll.visibility = if (cameraTools.visibility == View.VISIBLE && (activeTool != null || error != null)) View.VISIBLE else View.GONE
+        cameraTools.post { resizeTools?.invoke() }
+    }
     private lateinit var homeStart: Button
     private lateinit var settingsPage: ScrollView
     private lateinit var modes: Spinner
     private lateinit var diagnostics: LinearLayout
-    private lateinit var connectionModes: android.widget.RadioGroup
-    private lateinit var wirelessOption: android.widget.RadioButton
-    private lateinit var usbOption: android.widget.RadioButton
+    private lateinit var connectionModes: Spinner
     private lateinit var wirelessSettings: LinearLayout
     private lateinit var usbSettings: LinearLayout
     private lateinit var settingsNotice: TextView
@@ -120,6 +396,17 @@ class MainActivity : Activity() {
     }
     private var backCallback: android.window.OnBackInvokedCallback? = null
     private val prefs by lazy { getSharedPreferences("camera-settings", MODE_PRIVATE) }
+    private lateinit var microphoneEnabled: android.widget.CompoundButton
+    private lateinit var microphoneMuted: android.widget.CompoundButton
+    private lateinit var microphoneInputs: Spinner
+    private lateinit var microphoneMusic: android.widget.CompoundButton
+    private lateinit var microphoneNotice: TextView
+    private var inputChoices = emptyList<com.camsure.profiler.audio.MicrophoneInput>()
+    private val audioManager by lazy { getSystemService(android.media.AudioManager::class.java) }
+    private val audioDevices = object : android.media.AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(devices: Array<out android.media.AudioDeviceInfo>) { refreshMicrophones() }
+        override fun onAudioDevicesRemoved(devices: Array<out android.media.AudioDeviceInfo>) { refreshMicrophones() }
+    }
 
     private val snapshotListener: (ProfilerSnapshot) -> Unit = { snapshot -> render(snapshot) }
 
@@ -155,6 +442,7 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         foreground = false
+        pendingLiveLens = null
         getSystemService(android.hardware.display.DisplayManager::class.java).unregisterDisplayListener(previewDisplayListener)
         saveSettings()
         stopLanMonitor()
@@ -166,6 +454,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        audioManager.unregisterAudioDeviceCallback(audioDevices)
         activityDestroyed = true
         stopLanMonitor()
         stopPreview()
@@ -189,7 +478,7 @@ class MainActivity : Activity() {
 
         statusText = TextView(this).apply {
             textSize = 13f
-            setTextColor(0xFF31524F.toInt())
+            settingsText(this, com.camsure.profiler.R.color.settings_secondary)
             setPadding(dp(2), dp(10), dp(2), dp(12))
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
@@ -197,11 +486,11 @@ class MainActivity : Activity() {
 
         reportText = TextView(this).apply {
             textSize = 13f
-            setTextColor(0xFF202A2C.toInt())
+            settingsText(this, com.camsure.profiler.R.color.settings_text)
             typeface = Typeface.MONOSPACE
             setTextIsSelectable(true)
             setPadding(dp(12), dp(12), dp(12), dp(12))
-            setBackgroundColor(0xFFFFFFFF.toInt())
+            settingsBackground(this, com.camsure.profiler.R.color.settings_surface)
             text = getString(R.string.scan_explanation)
         }
         content.addView(reportText, matchWrap())
@@ -218,18 +507,158 @@ class MainActivity : Activity() {
             textSize = 28f
             setPadding(0, 0, 0, 0)
         }
+        zoomLabel = TextView(this).apply {
+            textSize = 16f
+            setTextColor(android.graphics.Color.WHITE)
+            gravity = Gravity.CENTER
+            setShadowLayer(2f, 0f, 1f, android.graphics.Color.BLACK)
+        }
+        zoomSlider = CameraRulerSlider(this).apply {
+            max = 1000
+            contentDescription = "Camera zoom"
+            onUserProgress = { progress ->
+                val owner = cameraOwner()
+                val range = owner?.zoomRange
+                if (owner != null && range != null) {
+                    selectedZoom = range.lower + (range.upper - range.lower) * progress / 1000f
+                    owner.setZoom(selectedZoom)
+                    renderZoom()
+                }
+            }
+        }
         cameraTools = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            addView(gear, LinearLayout.LayoutParams(dp(56), dp(56)))
+            visibility = View.VISIBLE
         }
+        fun toolLabel() = TextView(this).apply {
+            textSize = 16f
+            setTextColor(android.graphics.Color.WHITE)
+            gravity = Gravity.CENTER
+            setShadowLayer(2f, 0f, 1f, android.graphics.Color.BLACK)
+        }
+        fun toolSlider(description: String, update: (Int) -> Unit) = CameraRulerSlider(this).apply {
+            max = 1000
+            contentDescription = description
+            onUserProgress = update
+        }
+        focusLabel = toolLabel()
+        focusSlider = toolSlider("Manual focus from infinity to near") { progress ->
+            cameraOwner()?.controls?.maximumFocus?.let { maximum ->
+                changeCameraControls { it.copy(focusDistance = maximum * progress / 1000f, focusLocked = false) }
+            }
+        }
+        autoFocusButton = overlayButton("Auto focus") { changeCameraControls { it.copy(focusDistance = null, focusLocked = false) } }
+        focusLockButton = overlayButton("Focus & lock") { changeCameraControls { it.copy(focusDistance = null, focusLocked = !it.focusLocked) } }
+        isoLabel = toolLabel()
+        isoSlider = toolSlider("Manual ISO") { position ->
+            cameraOwner()?.controls?.manualExposure?.let { cap -> changeCameraControls { it.copy(iso = com.camsure.profiler.control.exposureSliderValue(position, cap.isoMin.toLong(), cap.isoMax.toLong()).toInt()) } }
+        }
+        shutterText = toolLabel().apply { textSize = 14f }
+        shutterSlider = toolSlider("Manual shutter") { position ->
+            cameraOwner()?.controls?.manualExposure?.let { cap -> changeCameraControls { it.copy(exposureTimeNs = com.camsure.profiler.control.exposureSliderValue(position, cap.timeMinNs, cap.timeMaxNs)) } }
+        }
+        exposureLabel = toolLabel()
+        exposureSlider = toolSlider("Exposure compensation") { progress ->
+            cameraOwner()?.controls?.exposureRange?.let { range -> changeCameraControls { it.copy(exposure = range.lower + progress) } }
+        }
+        exposureLockButton = overlayButton("Exposure lock") { changeCameraControls { it.copy(aeLock = !it.aeLock) } }
+        whiteBalanceLockButton = overlayButton("WB lock") { changeCameraControls { it.copy(awbLock = !it.awbLock) } }
+        torchButton = overlayButton("Torch") { changeCameraControls { it.copy(torch = !it.torch) } }
+        controlStatus = toolLabel().apply { textSize = 11f }
+        listOf(autoFocusButton, focusLockButton, exposureLockButton, whiteBalanceLockButton, torchButton).forEach {
+            it.textSize = 14f
+            it.setPadding(dp(4), dp(2), dp(4), dp(2))
+        }
+        val toolsContent = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val readouts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun cardParams() = LinearLayout.LayoutParams(-2, dp(48)).apply {
+            marginStart = dp(3); marginEnd = dp(3)
+        }
+        lensButton = overlayButton("LENS") { showLensChoices() }.apply {
+            textSize = 12f
+            isAllCaps = false
+            setPadding(dp(4), dp(2), dp(4), dp(2))
+            minWidth = dp(48); minimumWidth = dp(48)
+            setSingleLine(false)
+        }
+        readouts.addView(lensButton, cardParams())
+        toolTabs.clear()
+        toolEditors.clear()
+        lensChoices = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        renderedLensRoutes = emptyList()
+        val lensScroller = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(lensChoices)
+        }
+        val lensEditor = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            addView(lensScroller, LinearLayout.LayoutParams(-1, dp(64)))
+        }
+        toolEditors["lens"] = lensEditor
+        toolsContent.addView(lensEditor, LinearLayout.LayoutParams(-1, -2))
+        fun editor(key: String, vararg views: View) {
+            val column = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+                setPadding(dp(8), dp(4), dp(8), dp(4))
+                views.forEach { addView(it, LinearLayout.LayoutParams(-1, if (it is CameraRulerSlider) dp(64) else if (it is Button) dp(48) else -2)) }
+            }
+            toolEditors[key] = column
+            toolsContent.addView(column, LinearLayout.LayoutParams(-1, -2))
+            val tab = overlayButton(key) {
+                val owner = cameraOwner()
+                if (!selectExposureTool(key, owner?.controls?.requested?.exposureMode,
+                        owner?.controls?.manualExposure != null) { mode ->
+                        owner?.controls?.let { controls -> changeCameraControls { controls.mode(mode) } }
+                    }) return@overlayButton
+                activeTool = if (activeTool == key) null else key
+                renderCameraControls()
+            }.apply {
+                textSize = 12f
+                isAllCaps = false
+                setPadding(dp(4), dp(2), dp(4), dp(2))
+                minWidth = dp(48)
+                minimumWidth = dp(48)
+                setSingleLine(false)
+            }
+            toolTabs[key] = tab
+            readouts.addView(tab, cardParams())
+        }
+        val focusActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(autoFocusButton, LinearLayout.LayoutParams(0, dp(48), 1f))
+            addView(focusLockButton, LinearLayout.LayoutParams(0, dp(48), 1f))
+        }
+        editor("zoom", zoomLabel, zoomSlider)
+        editor("focus", focusLabel, focusSlider, focusActions)
+        editor("ev", exposureLabel, exposureSlider, exposureLockButton)
+        editor("iso", isoLabel, isoSlider)
+        editor("shutter", shutterText, shutterSlider)
+        editor("wb", whiteBalanceLockButton)
+        editor("torch", torchButton)
+
+        cameraTools.addView(android.widget.HorizontalScrollView(this).apply {
+            addView(readouts)
+            isHorizontalScrollBarEnabled = false
+        }, LinearLayout.LayoutParams(-1, dp(48)))
+        toolsContent.addView(controlStatus, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(4), dp(12), dp(8)) })
+        toolEditorScroll = ScrollView(this).apply {
+            addView(toolsContent)
+            isVerticalScrollBarEnabled = false
+            visibility = View.GONE
+
+        }
+
         cameraToolsButton = overlayButton("⋮") {
             val show = cameraTools.visibility != View.VISIBLE
+            activeTool = null
             cameraTools.visibility = if (show) View.VISIBLE else View.GONE
             cameraToolsButton.contentDescription = if (show) "Hide camera tools" else "Show camera tools"
+            renderToolReadouts()
         }.apply {
             textSize = 32f
-            contentDescription = "Show camera tools"
+            contentDescription = "Hide camera tools"
             setPadding(0, 0, 0, 0)
         }
         preview = android.view.TextureView(this).apply {
@@ -238,6 +667,7 @@ class MainActivity : Activity() {
                 override fun onSurfaceTextureSizeChanged(texture: android.graphics.SurfaceTexture, width: Int, height: Int) { transformPreview() }
                 override fun onSurfaceTextureUpdated(texture: android.graphics.SurfaceTexture) {}
                 override fun onSurfaceTextureDestroyed(texture: android.graphics.SurfaceTexture): Boolean {
+                    pendingLiveLens = null
                     stopPreview()
                     if (isStreamActive()) phase3Experiment?.stopForBackground()
                     return true
@@ -267,10 +697,143 @@ class MainActivity : Activity() {
                 stopPreview { startPhase3Experiment() }
             }
         }
-        footer.addView(homeStart, LinearLayout.LayoutParams(-2, dp(56)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        homeStart.textSize = 24f
+        homeStart.setPadding(0, 0, 0, 0)
+        homeStart.background = null
+        homeStart.setTextColor(android.content.res.ColorStateList(
+            arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+            intArrayOf(0x80FF3B30.toInt(), 0xFFFF3B30.toInt())
+        ))
+        val bottomControls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            addView(toolEditorScroll, LinearLayout.LayoutParams(dp(280), -2))
+        }
+        footer.addView(bottomControls, LinearLayout.LayoutParams(-1, -2))
         home.addView(cameraToolsButton, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.TOP or Gravity.END))
-        home.addView(cameraTools, FrameLayout.LayoutParams(dp(56), -2, Gravity.TOP or Gravity.END))
+        home.addView(gear, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.TOP or Gravity.END))
+        home.addView(cameraTools, FrameLayout.LayoutParams(dp(220), -2, Gravity.TOP or Gravity.END))
         home.addView(footer, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        home.addView(homeStart, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.TOP or Gravity.END))
+        var toolsSafeTop = 0
+        var toolsSafeBottom = 0
+        var toolsSafeLeft = 0
+        var toolsSafeRight = 0
+        fun layoutCameraTools() {
+            if (home.width == 0 || home.height == 0) return
+            val targetWidth = (home.width - toolsSafeLeft - toolsSafeRight - dp(24)).coerceAtLeast(1)
+            val landscape = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            val editorOpen = activeTool != null
+            gear.visibility = if (editorOpen) View.INVISIBLE else View.VISIBLE
+            cameraToolsButton.visibility = if (editorOpen) View.INVISIBLE else View.VISIBLE
+            val panelWidth = if (landscape) (targetWidth - dp(if (editorOpen) 188 else 168)).coerceAtLeast(1) else targetWidth
+            val panelTop = toolsSafeTop + dp(if (landscape) 12 else 64)
+            val panelEnd = toolsSafeRight + dp(if (landscape) { if (editorOpen) 144 else 124 } else 12)
+            val panelParams = cameraTools.layoutParams as FrameLayout.LayoutParams
+            if (panelParams.width != panelWidth || panelParams.topMargin != panelTop || panelParams.marginEnd != panelEnd) {
+                panelParams.width = panelWidth
+                panelParams.topMargin = panelTop
+                panelParams.marginEnd = panelEnd
+                cameraTools.layoutParams = panelParams
+            }
+            val playParams = homeStart.layoutParams as FrameLayout.LayoutParams
+            val playGravity = Gravity.TOP or if (landscape) Gravity.START else Gravity.END
+            val playStart = if (landscape) toolsSafeLeft + dp(12) else 0
+            val playEnd = if (landscape) 0 else toolsSafeRight + dp(124)
+            val playTop = toolsSafeTop + dp(8)
+            if (playParams.gravity != playGravity || playParams.marginStart != playStart ||
+                playParams.marginEnd != playEnd || playParams.topMargin != playTop) {
+                playParams.gravity = playGravity
+                playParams.marginStart = playStart
+                playParams.marginEnd = playEnd
+                playParams.topMargin = playTop
+                homeStart.layoutParams = playParams
+            }
+            fun placeUtility(button: Button, offset: Int) {
+                val params = button.layoutParams as FrameLayout.LayoutParams
+                val top = toolsSafeTop + dp(8)
+                val end = toolsSafeRight + dp(offset)
+                val gravity = Gravity.TOP or Gravity.END
+                if (params.gravity != gravity || params.marginStart != 0 || params.marginEnd != end ||
+                    params.topMargin != top || params.bottomMargin != 0) {
+                    params.gravity = gravity; params.marginStart = 0; params.marginEnd = end
+                    params.topMargin = top; params.bottomMargin = 0
+                    button.layoutParams = params
+                }
+            }
+            placeUtility(gear, 68)
+            placeUtility(cameraToolsButton, 12)
+            // Lens stays in the manual selector; only its choices use the side editor.
+            val lensChoicesParent = if (landscape) lensEditor else lensScroller
+            if (lensChoices.parent !== lensChoicesParent) {
+                (lensChoices.parent as? android.view.ViewGroup)?.removeView(lensChoices)
+                if (landscape) lensEditor.addView(lensChoices, LinearLayout.LayoutParams(-1, -2))
+                else lensScroller.addView(lensChoices)
+            }
+            lensScroller.visibility = if (landscape) View.GONE else View.VISIBLE
+            lensChoices.orientation = if (landscape) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            for (index in 0 until lensChoices.childCount) {
+                val choice = lensChoices.getChildAt(index)
+                val params = choice.layoutParams as LinearLayout.LayoutParams
+                val choiceWidth = if (landscape) -1 else -2
+                if (params.width != choiceWidth) { params.width = choiceWidth; choice.layoutParams = params }
+            }
+            if (bottomControls.paddingLeft != 0) bottomControls.setPadding(0, 0, 0, 0)
+            // Landscape rulers live in the safe right rail; other editors retain the footer.
+            val sideEditor = landscape && activeTool in setOf("lens", "zoom", "focus", "ev", "iso", "shutter")
+            val vertical = sideEditor && activeTool != "lens"
+            val sliders = listOf(zoomSlider, focusSlider, exposureSlider, isoSlider, shutterSlider)
+            sliders.forEach { it.vertical = vertical }
+            val expectedParent = if (sideEditor) home else bottomControls
+            if (toolEditorScroll.parent !== expectedParent) {
+                (toolEditorScroll.parent as? android.view.ViewGroup)?.removeView(toolEditorScroll)
+                if (sideEditor) home.addView(toolEditorScroll, FrameLayout.LayoutParams(dp(132), -2, Gravity.TOP or Gravity.END))
+                else bottomControls.addView(toolEditorScroll, LinearLayout.LayoutParams(dp(280), -2))
+            }
+            val available = (home.height - toolsSafeTop - toolsSafeBottom - dp(if (sideEditor) 16 else if (landscape) 88 else 144) - if (sideEditor) 0 else homeStatus.height).coerceAtLeast(1)
+            val editorWidth = if (sideEditor) dp(132).coerceAtMost(targetWidth / 2)
+                else dp(280).coerceAtMost((targetWidth - dp(24)).coerceAtLeast(1))
+            // Measure fixed labels/actions first, then give the active ruler the remaining height.
+            sliders.forEach { slider ->
+                val params = slider.layoutParams as LinearLayout.LayoutParams
+                if (!vertical && params.height != dp(64)) { params.height = dp(64); slider.layoutParams = params }
+            }
+            toolsContent.measure(View.MeasureSpec.makeMeasureSpec(editorWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            if (sideEditor) {
+                val railHeight = available
+                val slider = when (activeTool) {
+                    "zoom" -> zoomSlider; "focus" -> focusSlider; "ev" -> exposureSlider
+                    "iso" -> isoSlider; "shutter" -> shutterSlider; else -> null
+                }
+                if (slider != null) {
+                val fixedHeight = toolsContent.measuredHeight - if (slider.visibility == View.VISIBLE) slider.measuredHeight else 0
+                val rulerHeight = (railHeight - fixedHeight).coerceAtLeast(dp(80))
+                val rulerParams = slider.layoutParams as LinearLayout.LayoutParams
+                if (rulerParams.height != rulerHeight) { rulerParams.height = rulerHeight; slider.layoutParams = rulerParams }
+                }
+                val railParams = toolEditorScroll.layoutParams as FrameLayout.LayoutParams
+                val railTop = toolsSafeTop + dp(8)
+                val railEnd = toolsSafeRight + dp(12)
+                val railBottom = toolsSafeBottom + dp(8)
+                if (railParams.width != editorWidth || railParams.height != railHeight || railParams.topMargin != railTop ||
+                    railParams.marginEnd != railEnd || railParams.bottomMargin != railBottom) {
+                    railParams.width = editorWidth; railParams.height = railHeight
+                    railParams.topMargin = railTop; railParams.marginEnd = railEnd; railParams.bottomMargin = railBottom
+                    toolEditorScroll.layoutParams = railParams
+                }
+            } else {
+                val editorHeight = toolsContent.measuredHeight.coerceAtMost(available)
+                val scrollParams = toolEditorScroll.layoutParams as LinearLayout.LayoutParams
+                if (scrollParams.height != editorHeight || scrollParams.width != editorWidth) {
+                    scrollParams.height = editorHeight; scrollParams.width = editorWidth
+                    toolEditorScroll.layoutParams = scrollParams
+                }
+            }
+        }
+        resizeTools = { layoutCameraTools() }
+        home.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutCameraTools() }
+        footer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutCameraTools() }
         home.setOnApplyWindowInsetsListener { _, insets ->
             val left: Int; val top: Int; val right: Int; val bottom: Int
             if (Build.VERSION.SDK_INT >= 30) {
@@ -281,23 +844,28 @@ class MainActivity : Activity() {
                 val safe = android.graphics.Rect(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
                 left = safe.left; top = safe.top; right = safe.right; bottom = safe.bottom
             }
-            cameraToolsButton.layoutParams = (cameraToolsButton.layoutParams as FrameLayout.LayoutParams).apply { topMargin = top + dp(8); marginEnd = right + dp(12) }
-            cameraTools.layoutParams = (cameraTools.layoutParams as FrameLayout.LayoutParams).apply { topMargin = top + dp(64); marginEnd = right + dp(12) }
+            toolsSafeTop = top; toolsSafeBottom = bottom; toolsSafeLeft = left; toolsSafeRight = right
             footer.layoutParams = (footer.layoutParams as FrameLayout.LayoutParams).apply {
                 leftMargin = left + dp(12); rightMargin = right + dp(12); bottomMargin = bottom + dp(8)
             }
+            home.post { layoutCameraTools() }
             insets
         }
         frame.addView(home)
-        settingsPage = scroll.apply { setBackgroundColor(0xFFF5F6F7.toInt()); visibility = View.GONE }
+        settingsPage = scroll.apply { settingsBackground(this, com.camsure.profiler.R.color.settings_background); visibility = View.GONE }
         settingsPage.setOnApplyWindowInsetsListener { view, insets ->
             @Suppress("DEPRECATION")
             view.setPadding(dp(16), dp(8) + insets.systemWindowInsetTop, dp(16), dp(8) + insets.systemWindowInsetBottom)
             insets
         }
-        content.addView(actionButton("Done · Back to camera") { saveSettings(); showSettings(false); ensurePreview() }, 0)
+        content.addView(actionButton("‹") { leaveSettingsOrFinish() }.apply {
+            contentDescription = "Back"
+            background = null
+            textSize = 28f
+        }, 0, LinearLayout.LayoutParams(dp(48), dp(48)))
         frame.addView(settingsPage)
         setContentView(frame)
+        applySettingsTheme()
         phase4ReceiverIp.setText(prefs.getString("address", ""))
         usbPort.setText(prefs.getString("port", "5004"))
         highResolutionTrial.isChecked = prefs.getBoolean("experimental4k", false)
@@ -355,6 +923,13 @@ class MainActivity : Activity() {
     @Deprecated("Uses the platform runtime permission callback for the minimum SDK.")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 4401) {
+            if (grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED) {
+                microphoneEnabled.isChecked = false
+                microphoneNotice.text = "Mic permission denied. Retry or allow it in Android settings. Video still works."
+            } else microphoneNotice.text = "Select a mic, then Start."
+            saveSettings(); return
+        }
         if (requestCode != REQUEST_CAMERA_PERMISSION) return
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
             permissionMessage = null
@@ -478,6 +1053,14 @@ class MainActivity : Activity() {
 
     private fun startPhase3Experiment() {
         if (!foreground || isStreamActive()) return
+        if (microphoneEnabled.isChecked && inputChoices.getOrNull(microphoneInputs.selectedItemPosition - 1) == null) {
+            microphoneNotice.text = "Choose a mic or disable audio."
+            showSettings(true); return
+        }
+        if (microphoneEnabled.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4401)
+            return
+        }
         saveSettings()
         val route = selectedCameraRoute ?: run {
             phase3Snapshot = phase3Snapshot.copy(state = "failed", message = "No camera route is available. Allow Camera or retry in Diagnostics.")
@@ -487,9 +1070,15 @@ class MainActivity : Activity() {
             phase3Snapshot = phase3Snapshot.copy(state = "failed", message = "Preview is not ready. Return to the camera and retry.")
             renderPhase3(); return
         }
-        val receiverText = phase4ReceiverIp.text?.toString()?.trim().orEmpty()
+        val automaticUsb = usbMode.isChecked && !usbManual.isChecked
+        val discoveredUsb = if (automaticUsb) usbReceivers.getOrNull(usbPc.selectedItemPosition - 1) else null
+        if (automaticUsb && discoveredUsb == null) {
+            phase3PlanMessage = "USB not ready: find your PC in Settings, start its USB receiver in OBS, then retry."
+            refreshUsbNetworks(); renderPhase3(); ensurePreview(); return
+        }
+        val receiverText = if (automaticUsb) "" else phase4ReceiverIp.text?.toString()?.trim().orEmpty()
         var receiverEndpoint = if (receiverText.isBlank()) {
-            selectedDiscoveredReceiver?.endpoint
+            discoveredUsb?.endpoint ?: selectedDiscoveredReceiver?.endpoint
         } else {
             FixedReceiverEndpoint.parseIPv4(receiverText)
         }
@@ -498,7 +1087,7 @@ class MainActivity : Activity() {
             renderPhase3()
             return
         }
-        if (usbMode.isChecked) {
+        if (usbMode.isChecked && !automaticUsb) {
             val port = usbPort.text.toString().toIntOrNull()
             if (port == null || port !in 1..65535) { phase3PlanMessage = "Enter a USB media port from 1 to 65535."; renderPhase3(); return }
             receiverEndpoint = receiverEndpoint?.copy(port = port)
@@ -506,7 +1095,7 @@ class MainActivity : Activity() {
         if (!usbMode.isChecked && receiverText.isNotBlank() && receiverText == prefs.getString("discoveredAddress", null)) {
             receiverEndpoint = receiverEndpoint?.copy(port = prefs.getInt("discoveredPort", 5004))
         }
-        val selectedUsb = if (usbMode.isChecked) usbCandidates.getOrNull(usbAddresses.selectedItemPosition - 1) else null
+        val selectedUsb = if (automaticUsb) discoveredUsb?.link else if (usbMode.isChecked) usbCandidates.getOrNull(usbAddresses.selectedItemPosition - 1) else null
         if (usbMode.isChecked && (selectedUsb == null || !selectedUsb.isPresent() || receiverEndpoint == null || !selectedUsb.hasExclusivePeerRoute(receiverEndpoint.address))) {
             phase3PlanMessage = "USB not ready: enable USB tethering, refresh and explicitly select its local address, then enter the PC address on that link."
             renderPhase3(); return
@@ -575,19 +1164,42 @@ class MainActivity : Activity() {
             renderPhase3()
             if (snapshot.isTerminal) {
                 stopLanMonitor()
-                if (activityDestroyed) { previewSurface?.release(); previewSurface = null } else ensurePreview()
+                val nextLens = pendingLiveLens
+                pendingLiveLens = null
+                if (activityDestroyed) { previewSurface?.release(); previewSurface = null }
+                else if (nextLens != null && foreground && snapshot.state == "stopped") {
+                    val width = snapshot.width; val height = snapshot.height
+                    refreshPhase3Plans(nextLens)
+                    val mode = directModePlans.distinctBy { it.width to it.height }
+                        .indexOfFirst { it.width == width && it.height == height }
+                    if (mode >= 0) {
+                        modes.setSelection(mode)
+                        phase3Routes.setSelection(cameraRoutes.indexOf(nextLens))
+                        transformPreview()
+                        startPhase3Experiment()
+                    } else {
+                        phase3Snapshot = snapshot.copy(state = "failed", message = "Lens mode unavailable; choose a mode in Settings.")
+                        renderPhase3(); ensurePreview()
+                    }
+                } else ensurePreview()
             }
             },
             receiverEndpoint = receiverEndpoint,
             usbLink = selectedUsb,
             previewSurface = if (normalRun) previewSurface else null,
-            continuous = normalRun
+            continuous = normalRun,
+            microphoneInputId = if (microphoneEnabled.isChecked) inputChoices.getOrNull(microphoneInputs.selectedItemPosition - 1)?.id else null,
+            microphoneInitiallyMuted = microphoneMuted.isChecked,
+            microphoneMusicMode = microphoneMusic.isChecked,
+            initialZoom = zoomForRoute(), initialControls = selectedControls
         ).also { it.start() }
         if (receiverEndpoint != null && selectedUsb == null) startLanMonitor(receiverEndpoint)
         renderPhase3()
     }
 
     private fun stopPhase3Experiment() {
+        pendingLiveLens = null
+        phase3Experiment?.let { selectedZoom = it.zoom }
         phase3Experiment?.stopByUser()
         phase3Snapshot = phase3Snapshot.copy(state = "stopping", message = "Stopping and draining the encoder…")
         renderPhase3()
@@ -627,32 +1239,30 @@ class MainActivity : Activity() {
     private fun buildPhase3Panel(): View {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            setBackgroundColor(0xFFFFFFFF.toInt())
         }
         panel.addView(TextView(this).apply {
             text = "Camera and connection settings"
             textSize = 17f
-            setTextColor(0xFF182022.toInt())
+            settingsText(this, com.camsure.profiler.R.color.settings_text)
             typeface = Typeface.DEFAULT_BOLD
         }, matchWrap())
         panel.addView(TextView(this).apply {
             text = "Stop streaming to change camera, resolution or connection. USB: connect a cable and manually enable USB tethering in Android Settings. USB debugging is not required."
             textSize = 13f
-            setTextColor(0xFF536164.toInt())
+            settingsText(this, com.camsure.profiler.R.color.settings_secondary)
             setPadding(0, dp(4), 0, dp(8))
         }, matchWrap())
         phase3Routes = Spinner(this).apply { isEnabled = false }
         panel.addView(phase3Routes, matchWrap())
         modes = Spinner(this)
         panel.addView(modes, matchWrap())
-        highResolutionTrial = android.widget.CheckBox(this).apply {
-            text = "Show experimental modes through 4K/30 (grain and drops remain unresolved)"
+        highResolutionTrial = android.widget.Switch(this).apply {
+            text = "Experimental 4K · may stutter"
             setOnCheckedChangeListener { _, _ -> refreshPhase3Plans(selectedCameraRoute); renderPhase3(); saveSettings() }
         }
         panel.addView(highResolutionTrial, matchWrap())
-        exact1080Trial = android.widget.CheckBox(this).apply {
-            text = "Exact 1080p trial despite encoder metadata rejection (explicit opt-in)"
+        exact1080Trial = android.widget.Switch(this).apply {
+            text = "Try unverified 1080p"
             setOnCheckedChangeListener { _, _ -> refreshPhase3Plans(selectedCameraRoute); renderPhase3(); saveSettings() }
         }
         panel.addView(exact1080Trial, matchWrap())
@@ -673,9 +1283,9 @@ class MainActivity : Activity() {
         }
         panel.addView(phase4DiscoveryButton, matchWrap(dp(6)))
         phase4DiscoveryStatus = TextView(this).apply {
-            text = "Receiver discovery is off."
+            text = "Search is off."
             textSize = 12f
-            setTextColor(0xFF536164.toInt())
+            settingsText(this, com.camsure.profiler.R.color.settings_secondary)
             setPadding(dp(2), dp(4), dp(2), dp(6))
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
@@ -683,10 +1293,11 @@ class MainActivity : Activity() {
         usbMode = android.widget.CheckBox(this).apply {
             text = "USB Network Mode (off = Wireless)"
             setOnCheckedChangeListener { _, checked ->
-                if (checked) { stopReceiverDiscovery(); selectedDiscoveredReceiver = null }
+                stopReceiverDiscovery(); selectedDiscoveredReceiver = null
                 usbStatus.text = if (checked) "Enable USB tethering manually. Refresh and confirm its local address; enter the Windows USB adapter IPv4 below." else "LAN / Wi-Fi selected."
                 renderPhase3()
                 saveSettings()
+                if (checked && ::usbPc.isInitialized) refreshUsbNetworks()
             }
         }
         panel.addView(usbMode, matchWrap())
@@ -705,7 +1316,7 @@ class MainActivity : Activity() {
             setSingleLine(true)
             textSize = 14f
             setPadding(dp(10), dp(8), dp(10), dp(8))
-            setBackgroundColor(0xFFF5F6F7.toInt())
+            settingsBackground(this, com.camsure.profiler.R.color.settings_background)
         }
         panel.addView(phase4ReceiverIp, matchWrap(dp(6)))
         preparePhase3Button = actionButton("Prepare camera routes") {
@@ -734,18 +1345,18 @@ class MainActivity : Activity() {
         diagnostics.addView(exportPhase3Button, matchWrap(dp(6)))
         phase3StatusText = TextView(this).apply {
             textSize = 13f
-            setTextColor(0xFF31524F.toInt())
+            settingsText(this, com.camsure.profiler.R.color.settings_secondary)
             setPadding(dp(2), dp(9), dp(2), dp(6))
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         diagnostics.addView(phase3StatusText, matchWrap())
         phase3ReportText = TextView(this).apply {
             textSize = 12f
-            setTextColor(0xFF202A2C.toInt())
+            settingsText(this, com.camsure.profiler.R.color.settings_text)
             typeface = Typeface.MONOSPACE
             setTextIsSelectable(true)
             setPadding(dp(10), dp(10), dp(10), dp(10))
-            setBackgroundColor(0xFFF5F6F7.toInt())
+            settingsBackground(this, com.camsure.profiler.R.color.settings_background)
         }
         diagnostics.addView(phase3ReportText, matchWrap())
         phase3Routes.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -756,11 +1367,7 @@ class MainActivity : Activity() {
 
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 val route = parent?.getItemAtPosition(position) as? CameraRoute
-                val changed = route != selectedCameraRoute
-                refreshPhase3Plans(route)
-                if (changed) stopPreview { ensurePreview() } else ensurePreview()
-                renderPhase3()
-                saveSettings()
+                selectIdleCameraRoute(route)
             }
         }
         phase4DiscoveredReceivers.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -783,79 +1390,390 @@ class MainActivity : Activity() {
         return panel
     }
 
+    private fun settingsSection(parent: LinearLayout, title: String): LinearLayout {
+        parent.addView(settingsLabel(title.uppercase(java.util.Locale.ROOT)).apply {
+            setPadding(dp(16), dp(16), 0, dp(8))
+        }, matchWrap(dp(8)))
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(4), dp(16), dp(8))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(getColor(com.camsure.profiler.R.color.settings_surface))
+            }
+        }
+        settingsCards.add(card)
+        parent.addView(card, matchWrap())
+        return card
+    }
+
+    private lateinit var microphoneOptions: LinearLayout
     private fun arrangeSettings(panel: LinearLayout) {
         // Reuse the existing controls/listeners; only their presentation changes.
         panel.removeAllViews()
-        panel.addView(settingsLabel("Settings", heading = true), matchWrap())
         settingsNotice = settingsLabel("Changes are saved automatically.")
         panel.addView(settingsNotice, matchWrap(dp(6)))
-        panel.addView(settingsLabel("Connection", heading = true), matchWrap(dp(20)))
-        wirelessOption = android.widget.RadioButton(this).apply { id = View.generateViewId(); text = "Wireless"; minHeight = dp(48) }
-        usbOption = android.widget.RadioButton(this).apply { id = View.generateViewId(); text = "USB Network"; minHeight = dp(48) }
-        connectionModes = android.widget.RadioGroup(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(wirelessOption, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(usbOption, LinearLayout.LayoutParams(0, -2, 1f))
-            check(wirelessOption.id)
-            setOnCheckedChangeListener { _, id ->
-                val selectedUsb = id == usbOption.id
-                if (usbMode.isChecked != selectedUsb) usbMode.isChecked = selectedUsb
+        val connection = settingsSection(panel, "Connection")
+        connectionModes = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("Wireless", "USB"))
+            minimumHeight = dp(48)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    val selectedUsb = position == 1
+                    if (usbMode.isChecked != selectedUsb) usbMode.isChecked = selectedUsb
+                }
             }
         }
-        panel.addView(connectionModes, matchWrap(dp(4)))
+        addSettingsField(connection, "Connection Type", connectionModes)
 
         wirelessSettings = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        wirelessSettings.addView(settingsLabel("Keep the phone and PC on the same local network. Start the CamSure receiver on your PC, then find it below."), matchWrap(dp(6)))
+        wirelessSettings.addView(settingsLabel("Same network. Start the OBS receiver, then Find PCs."), matchWrap(dp(6)))
         addSettingsField(wirelessSettings, "OBS PC", phase4DiscoveredReceivers)
         (phase4DiscoveryButton.parent as? android.view.ViewGroup)?.removeView(phase4DiscoveryButton)
         wirelessSettings.addView(phase4DiscoveryButton, matchWrap(dp(6)))
         (phase4DiscoveryStatus.parent as? android.view.ViewGroup)?.removeView(phase4DiscoveryStatus)
         wirelessSettings.addView(phase4DiscoveryStatus, matchWrap())
-        panel.addView(wirelessSettings, matchWrap())
+        connection.addView(wirelessSettings, matchWrap())
 
         usbSettings = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        usbSettings.addView(settingsLabel("1. Connect the USB cable and enable USB tethering in Android Settings.\n2. Choose the phone's tethering interface/address.\n3. Enter the PC's USB adapter IPv4 below.\nUSB debugging is not required."), matchWrap(dp(6)))
-        addSettingsField(usbSettings, "Phone USB interface / address", usbAddresses)
+        usbSettings.addView(settingsLabel("Enable USB tethering. Start the OBS USB receiver, then Find PC."), matchWrap(dp(6)))
+        usbPc = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("Find your OBS PC"))
+        }
+        addSettingsField(usbSettings, "OBS PC / camera", usbPc)
+        usbRefreshButton.text = "Find PC"
         usbSettings.addView(usbRefreshButton, matchWrap(dp(6)))
         usbSettings.addView(usbStatus, matchWrap())
-        addSettingsField(usbSettings, "Media port · match the PC receiver", usbPort)
-        panel.addView(usbSettings, matchWrap())
+        usbManual = android.widget.Switch(this).apply {
+            text = "Manual setup"
+            setOnCheckedChangeListener { _, _ -> renderPhase3() }
+        }
+        addSettingsSwitch(usbSettings, usbManual)
+        usbAdvanced = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        addSettingsField(usbAdvanced, "Phone address", usbAddresses)
+        addSettingsField(usbAdvanced, "Port", usbPort)
+        usbSettings.addView(usbAdvanced, matchWrap())
+        connection.addView(usbSettings, matchWrap())
 
         phase4ReceiverIp.hint = "e.g. 192.168.1.10"
-        pcAddressLabel = settingsLabel("PC IPv4 · manual fallback")
-        if (phase4ReceiverIp.id == View.NO_ID) phase4ReceiverIp.id = View.generateViewId()
-        pcAddressLabel.labelFor = phase4ReceiverIp.id
-        panel.addView(pcAddressLabel, matchWrap(dp(12)))
-        panel.addView(phase4ReceiverIp, matchWrap(dp(4)))
+        manualAddress = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        pcAddressLabel = addSettingsField(manualAddress, "PC address", phase4ReceiverIp)
+        connection.addView(manualAddress, matchWrap())
 
-        panel.addView(settingsLabel("Camera", heading = true), matchWrap(dp(20)))
-        addSettingsField(panel, "Camera / lens", phase3Routes)
-        addSettingsField(panel, "Resolution · 30 fps", modes)
-        resolutionHint = settingsLabel("Only eligible modes for this camera are shown.")
-        panel.addView(resolutionHint, matchWrap(dp(6)))
+        val camera = settingsSection(panel, "Camera & video")
+        addSettingsField(camera, "Camera / lens", phase3Routes)
+        addSettingsField(camera, "Resolution · 30 fps", modes)
+        resolutionHint = settingsLabel("Supported modes only.")
+        camera.addView(resolutionHint, matchWrap(dp(6)))
+        val microphone = settingsSection(panel, "Microphone")
+        microphoneOptions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        microphoneNotice = settingsLabel("48 kHz mono. Check external mic routing before use.")
+        microphoneEnabled = android.widget.Switch(this).apply {
+            text = "Enable microphone"; isChecked = prefs.getBoolean("microphoneEnabled", false)
+            setOnCheckedChangeListener { _, enabled ->
+                if (enabled && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4401)
+                microphoneOptions.visibility = if (enabled) View.VISIBLE else View.GONE
+                saveSettings()
+            }
+        }
+        microphoneInputs = Spinner(this)
+        microphoneMusic = android.widget.Switch(this).apply {
+            text = "Music mode"
+            isChecked = prefs.getBoolean("microphoneMusic", false)
+            setOnCheckedChangeListener { _, _ -> saveSettings() }
+        }
+        microphoneMuted = android.widget.Switch(this).apply {
+            text = "Mute microphone"; isChecked = prefs.getBoolean("microphoneMuted", false)
+            setOnCheckedChangeListener { _, muted -> phase3Experiment?.muteMicrophone(muted); saveSettings() }
+        }
+        addSettingsSwitch(microphone, microphoneEnabled)
+        addSettingsField(microphoneOptions, "Input", microphoneInputs)
+        addSettingsSwitch(microphoneOptions, microphoneMusic)
+        addSettingsSwitch(microphoneOptions, microphoneMuted)
+        microphoneOptions.addView(microphoneNotice, matchWrap())
+        microphoneOptions.visibility = if (microphoneEnabled.isChecked) View.VISIBLE else View.GONE
+        microphone.addView(microphoneOptions, matchWrap())
+        refreshMicrophones()
+        microphoneInputs.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) { saveSettings() }
+        }
+        audioManager.registerAudioDeviceCallback(audioDevices, android.os.Handler(mainLooper))
 
         // Trials remain opt-in, beneath the existing Diagnostics entry point.
         diagnostics.addView(highResolutionTrial, 0, matchWrap())
         diagnostics.addView(exact1080Trial, 1, matchWrap())
-        diagnostics.addView(settingsLabel("Trials do not guarantee runtime support. Exact 1080p does not override metadata for other modes. 4K remains experimental. Leave Wireless PC selection/address blank for a capture-only timed test."), 2, matchWrap(dp(6)))
-        panel.addView(actionButton("Diagnostics ▸") {
-            diagnostics.visibility = if (diagnostics.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-        }, matchWrap(dp(20)))
-        panel.addView(diagnostics, matchWrap(dp(6)))
+        diagnostics.addView(settingsLabel("Experimental modes may fail. 4K is unqualified; exact 1080p applies only to 1080p. Leave the PC unset for capture-only tests."), 2, matchWrap(dp(6)))
+        val diagnosticsCard = settingsSection(panel, "Diagnostics")
+        (diagnostics.parent as? android.view.ViewGroup)?.removeView(diagnostics)
+        diagnostics.visibility = View.VISIBLE
+        diagnosticsCard.addView(actionButton("Diagnostics  ›") {
+            val page = openSettingsDetail("Diagnostics")
+            (diagnostics.parent as? android.view.ViewGroup)?.removeView(diagnostics)
+            page.addView(diagnostics, matchWrap())
+            applySettingsTheme()
+        }.apply { background = null; gravity = Gravity.START or Gravity.CENTER_VERTICAL; minHeight = dp(56) }, matchWrap())
+    }
+
+    private val settingsCards = mutableListOf<View>()
+    private val settingsTextColors = mutableMapOf<TextView, Int>()
+    private val settingsBackgroundColors = mutableMapOf<View, Int>()
+    private fun settingsText(view: TextView, color: Int) { settingsTextColors[view] = color; view.setTextColor(getColor(color)) }
+    private fun settingsBackground(view: View, color: Int) { settingsBackgroundColors[view] = color; view.setBackgroundColor(getColor(color)) }
+    private fun applySettingsTheme() {
+        theme.applyStyle(com.camsure.profiler.R.style.AppTheme, true)
+        settingsCards.forEach { card ->
+            (card.background as? android.graphics.drawable.GradientDrawable)?.setColor(getColor(com.camsure.profiler.R.color.settings_surface))
+        }
+        settingsTextColors.forEach { (view, color) -> view.setTextColor(getColor(color)) }
+        settingsBackgroundColors.forEach { (view, color) -> view.setBackgroundColor(getColor(color)) }
+        val accent = android.content.res.ColorStateList.valueOf(getColor(com.camsure.profiler.R.color.settings_accent))
+        val textColors = android.content.res.ColorStateList(
+            arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+            intArrayOf(getColor(com.camsure.profiler.R.color.settings_secondary), getColor(com.camsure.profiler.R.color.settings_text)))
+        fun refresh(view: View) {
+            if (view is TextView && view !in settingsTextColors) view.setTextColor(textColors)
+            if (view is android.widget.CompoundButton) view.buttonTintList = accent
+            if (view is android.widget.Switch) {
+                view.thumbTintList = accent
+                view.trackTintList = android.content.res.ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                    intArrayOf(getColor(com.camsure.profiler.R.color.settings_accent), getColor(com.camsure.profiler.R.color.settings_secondary)))
+            }
+            if (view is EditText) view.backgroundTintList = accent
+            if (view is Button && view !is android.widget.CompoundButton)
+                view.backgroundTintList = android.content.res.ColorStateList.valueOf(getColor(com.camsure.profiler.R.color.settings_surface))
+            if (view is Spinner) (view.adapter as? ArrayAdapter<*>)?.notifyDataSetChanged()
+            if (view is android.view.ViewGroup) for (index in 0 until view.childCount) refresh(view.getChildAt(index))
+        }
+        refresh(settingsPage)
+        detailPage?.let { refresh(it) }
+        window.statusBarColor = getColor(com.camsure.profiler.R.color.settings_background)
+        window.navigationBarColor = getColor(com.camsure.profiler.R.color.settings_background)
+        val dark = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES
+        if (Build.VERSION.SDK_INT >= 30) window.insetsController?.setSystemBarsAppearance(
+            if (dark) 0 else android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+            android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
+        else {
+            @Suppress("DEPRECATION")
+            val mask = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or if (Build.VERSION.SDK_INT >= 27) View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = (window.decorView.systemUiVisibility and mask.inv()) or if (dark) 0 else mask
+        }
     }
 
     private fun settingsLabel(label: String, heading: Boolean = false) = TextView(this).apply {
         text = label
         textSize = if (heading) 18f else 13f
-        setTextColor(if (heading) 0xFF182022.toInt() else 0xFF536164.toInt())
+        settingsText(this, if (heading) com.camsure.profiler.R.color.settings_text else com.camsure.profiler.R.color.settings_secondary)
         if (heading) typeface = Typeface.DEFAULT_BOLD
     }
 
-    private fun addSettingsField(parent: LinearLayout, label: String, field: View) {
+    private fun refreshMicrophones() {
+        if (!::microphoneInputs.isInitialized || isStreamActive()) return
+        val selectedKey = inputChoices.getOrNull(microphoneInputs.selectedItemPosition - 1)?.key
+            ?: prefs.getString("microphoneInput", null)
+        val key = if (selectedKey?.startsWith("15|") == true) "phone" else selectedKey ?: "auto"
+        inputChoices = com.camsure.profiler.audio.MicrophoneStream.inputs(this)
+        if (inputChoices.count { it.key == key } != 1) {
+            inputChoices = inputChoices.filterNot { it.key == key } +
+                com.camsure.profiler.audio.MicrophoneInput(-3, key, "Mic unavailable · choose another")
+        }
+        microphoneInputs.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item,
+            listOf("Select mic") + inputChoices.map { it.label })
+        microphoneInputs.setSelection(inputChoices.indexOfFirst { it.key == key } + 1)
+        refreshSelectionRows()
+    }
+
+    private data class SelectionRow(val source: Spinner, val row: View, val value: TextView)
+    private val selectionRows = mutableListOf<SelectionRow>()
+    private var detailPage: ScrollView? = null
+    private var detailBody: LinearLayout? = null
+    private var detailSource: Spinner? = null
+    private var detailSignature: String? = null
+
+    private fun addSettingsDivider(parent: LinearLayout) {
+        if (parent.childCount == 0) return
+        parent.addView(View(this).apply {
+            settingsBackground(this, com.camsure.profiler.R.color.settings_secondary)
+            alpha = 0.2f
+        }, LinearLayout.LayoutParams(-1, dp(1)))
+    }
+
+    private fun addSettingsSwitch(parent: LinearLayout, control: android.widget.CompoundButton) {
+        addSettingsDivider(parent)
+        control.minHeight = dp(56)
+        control.textSize = 15f
+        control.setPadding(0, dp(8), 0, dp(8))
+        parent.addView(control, matchWrap())
+    }
+
+    private fun addSettingsField(parent: LinearLayout, label: String, field: View): TextView {
         (field.parent as? android.view.ViewGroup)?.removeView(field)
         if (field.id == View.NO_ID) field.id = View.generateViewId()
-        parent.addView(settingsLabel(label).apply { labelFor = field.id }, matchWrap(dp(12)))
-        parent.addView(field, matchWrap(dp(4)))
+        val labelView = settingsLabel(label).apply {
+            textSize = 15f
+            labelFor = field.id
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), dp(12), dp(12))
+        }
+        addSettingsDivider(parent)
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(56)
+            addView(labelView, LinearLayout.LayoutParams(0, -2, 0.45f))
+        }
+        if (field is Spinner) {
+            val value = settingsLabel("").apply {
+                textSize = 15f
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                setPadding(0, dp(12), 0, dp(12))
+            }
+            row.addView(value, LinearLayout.LayoutParams(0, -2, 0.55f))
+            // Keep the existing selection owner attached so platform callbacks and
+            // programmatic selections still work; the public row opens our page.
+            field.visibility = View.INVISIBLE
+            field.background = null
+            field.alpha = 0f
+            field.isClickable = false
+            field.isLongClickable = false
+            field.isFocusable = false
+            field.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            row.addView(field, LinearLayout.LayoutParams(1, 1))
+            row.isFocusable = true
+            row.setOnClickListener { if (field.isEnabled) showSelectionPage(labelView.text.toString(), field) }
+            selectionRows.add(SelectionRow(field, row, value))
+        } else row.addView(field, LinearLayout.LayoutParams(0, -2, 0.55f))
+        parent.addView(row, matchWrap())
+        refreshSelectionRows()
+        return labelView
+    }
+
+    private fun refreshSelectionRows() {
+        selectionRows.forEach { binding ->
+            val selected = binding.source.selectedItem?.toString() ?: "Choose"
+            binding.value.text = "$selected  ›"
+            binding.row.isEnabled = binding.source.isEnabled
+            binding.row.alpha = if (binding.source.isEnabled) 1f else 0.45f
+            binding.row.contentDescription = "${(binding.row as LinearLayout).getChildAt(0).let { (it as TextView).text }}, $selected"
+            binding.row.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            for (i in 0 until binding.row.childCount) binding.row.getChildAt(i).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+        detailSource?.let { refreshSelectionPage(it) }
+    }
+
+    private fun openSettingsDetail(title: String): LinearLayout {
+        closeSettingsDetail()
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(actionButton("‹") { closeSettingsDetail() }.apply {
+                contentDescription = "Back"
+                background = null
+                textSize = 28f
+            }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            addView(settingsLabel(title, heading = true), LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        val page = ScrollView(this).apply {
+            isFillViewport = true
+            settingsBackground(this, com.camsure.profiler.R.color.settings_background)
+            setOnApplyWindowInsetsListener { view, insets ->
+                @Suppress("DEPRECATION")
+                view.setPadding(dp(16), dp(8) + insets.systemWindowInsetTop, dp(16), dp(8) + insets.systemWindowInsetBottom)
+                insets
+            }
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(header, matchWrap())
+                addView(body, matchWrap(dp(16)))
+            })
+        }
+        detailPage = page
+        detailBody = body
+        (settingsPage.parent as FrameLayout).addView(page, FrameLayout.LayoutParams(-1, -1))
+        settingsPage.visibility = View.GONE
+        page.requestApplyInsets()
+        applySettingsTheme()
+        header.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+        return body
+    }
+
+    private fun showSelectionPage(title: String, source: Spinner) {
+        openSettingsDetail(title)
+        detailSource = source
+        refreshSelectionPage(source)
+    }
+
+    private fun refreshSelectionPage(source: Spinner) {
+        val adapter = source.adapter ?: return
+        val choices = (0 until adapter.count).map { adapter.getItem(it) }
+        val signature = "${source.isEnabled}|${source.selectedItemPosition}|${choices.joinToString()}"
+        if (signature == detailSignature) return
+        detailSignature = signature
+        val body = detailBody ?: return
+        // Forget the previous choice views before replacing an updated inventory.
+        fun forget(view: View) {
+            settingsTextColors.remove(view)
+            settingsBackgroundColors.remove(view)
+            settingsCards.remove(view)
+            if (view is android.view.ViewGroup) for (i in 0 until view.childCount) forget(view.getChildAt(i))
+        }
+        forget(body)
+        body.removeAllViews()
+        val card = settingsSection(body, "Choose an option")
+        if (choices.isEmpty()) card.addView(settingsLabel("No available options"), matchWrap())
+        choices.forEachIndexed { index, choice ->
+            addSettingsDivider(card)
+            card.addView(actionButton("${if (index == source.selectedItemPosition) "✓" else "　"}  $choice") {
+                if (!source.isEnabled || source.adapter !== adapter || index >= adapter.count || adapter.getItem(index) != choice) {
+                    detailSignature = null
+                    refreshSelectionPage(source)
+                    return@actionButton
+                }
+                source.setSelection(index)
+                // A hidden native selection can defer its callback until layout;
+                // invoke the same existing handler now. Route handlers are idempotent.
+                source.onItemSelectedListener?.onItemSelected(source, null, index, adapter.getItemId(index))
+                closeSettingsDetail()
+                refreshSelectionRows()
+            }.apply {
+                background = null
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                textSize = 16f
+                minHeight = dp(56)
+                isEnabled = source.isEnabled
+                contentDescription = "$choice${if (index == source.selectedItemPosition) ", selected" else ""}"
+            }, matchWrap())
+        }
+        applySettingsTheme()
+    }
+
+    private fun closeSettingsDetail() {
+        val page = detailPage ?: return
+        if (diagnostics.parent != null && isDescendantOf(diagnostics, page)) (diagnostics.parent as android.view.ViewGroup).removeView(diagnostics)
+        fun forget(view: View) {
+            settingsTextColors.remove(view)
+            settingsBackgroundColors.remove(view)
+            settingsCards.remove(view)
+            if (view is android.view.ViewGroup) for (i in 0 until view.childCount) forget(view.getChildAt(i))
+        }
+        forget(page)
+        (page.parent as? android.view.ViewGroup)?.removeView(page)
+        detailPage = null
+        detailBody = null
+        detailSource = null
+        detailSignature = null
+        settingsPage.visibility = if (settingsOpen) View.VISIBLE else View.GONE
+    }
+
+    private fun isDescendantOf(view: View, ancestor: View): Boolean {
+        var parent = view.parent
+        while (parent is View) { if (parent === ancestor) return true; parent = parent.parent }
+        return false
     }
 
     private fun validateSettingsInputs() {
@@ -878,7 +1796,7 @@ class MainActivity : Activity() {
             receiverDiscovery = NsdReceiverDiscovery(this) { receivers, message ->
                 updateDiscoveredReceivers(receivers, message)
             }.also { it.start() }
-            phase4DiscoveryStatus.text = "Searching the local network for CamSure receivers…"
+            phase4DiscoveryStatus.text = "Searching for PCs…"
         } catch (error: Exception) {
             receiverDiscovery = null
             phase4DiscoveryStatus.text = "Receiver discovery is unavailable (${error.javaClass.simpleName})."
@@ -887,6 +1805,8 @@ class MainActivity : Activity() {
     }
 
     private fun stopReceiverDiscovery() {
+        usbDiscovery?.close()
+        usbDiscovery = null
         receiverDiscovery?.close()
         receiverDiscovery = null
         if (!::phase4ReceiverChoices.isInitialized || activityDestroyed) return
@@ -894,7 +1814,7 @@ class MainActivity : Activity() {
         discoveredReceivers = emptyList()
         selectedDiscoveredReceiver = null
         setReceiverChoices(emptyList(), null)
-        phase4DiscoveryStatus.text = "Receiver discovery stopped."
+        phase4DiscoveryStatus.text = "Search stopped."
         renderPhase3()
     }
 
@@ -904,7 +1824,9 @@ class MainActivity : Activity() {
         val previousName = previous?.serviceName
         discoveredReceivers = receivers
         selectedDiscoveredReceiver = receivers.firstOrNull { it.serviceName == previousName }
-        if (previous != null && selectedDiscoveredReceiver == null && phase4ReceiverIp.text.isBlank()) phase4ReceiverIp.setText(previous.endpoint.address.hostAddress)
+        if (previous != null && selectedDiscoveredReceiver == null && phase4ReceiverIp.text.isBlank()) {
+            phase4ReceiverIp.setText(previous.endpoint.address.hostAddress)
+        }
         setReceiverChoices(receivers, selectedDiscoveredReceiver)
         phase4DiscoveryStatus.text = message
         renderPhase3()
@@ -956,28 +1878,42 @@ class MainActivity : Activity() {
         phase3StatusText.text = listOf(phase3Snapshot.message, phase3PlanMessage, exportReminder)
             .filter { it.isNotBlank() }.distinct().joinToString("\n")
         modes.isEnabled = !active
+        if (::microphoneEnabled.isInitialized) {
+            microphoneEnabled.isEnabled = !active
+            microphoneMusic.isEnabled = !active
+            microphoneInputs.isEnabled = !active
+            microphoneMuted.isEnabled = true
+            if (active) microphoneNotice.text = phase3Experiment?.audioReport() ?: "Microphone off"
+        }
         if (::connectionModes.isInitialized) {
-            wirelessOption.isEnabled = !active
-            usbOption.isEnabled = !active
-            connectionModes.check(if (usbMode.isChecked) usbOption.id else wirelessOption.id)
+            connectionModes.isEnabled = !active
+            val connectionSelection = if (usbMode.isChecked) 1 else 0
+            if (connectionModes.selectedItemPosition != connectionSelection) connectionModes.setSelection(connectionSelection)
             wirelessSettings.visibility = if (usbMode.isChecked) View.GONE else View.VISIBLE
             usbSettings.visibility = if (usbMode.isChecked) View.VISIBLE else View.GONE
-            pcAddressLabel.text = if (usbMode.isChecked) "PC USB adapter IPv4 · required" else "PC IPv4 · manual fallback"
-            settingsNotice.text = if (active) "Streaming is active. Stop on the camera screen to change these settings." else "Changes are saved automatically. Tap Done to return to the camera."
+            usbAdvanced.visibility = if (usbManual.isChecked) View.VISIBLE else View.GONE
+            manualAddress.visibility = if (!usbMode.isChecked || usbManual.isChecked) View.VISIBLE else View.GONE
+            usbPc.isEnabled = !active && !usbManual.isChecked
+            usbManual.isEnabled = !active
+            pcAddressLabel.text = if (usbMode.isChecked) "PC USB address" else "PC address"
+            settingsNotice.text = if (active) "Stop streaming to change these options." else ""
+            settingsNotice.visibility = if (active || phase3Snapshot.state == "failed" || phase3PlanMessage.startsWith("Enter") || phase3PlanMessage.startsWith("USB not ready") || phase3PlanMessage.startsWith("No direct")) View.VISIBLE else View.GONE
             if (phase3Snapshot.state == "failed") settingsNotice.append("\n${phase3Snapshot.message}")
             else if (phase3PlanMessage.startsWith("Enter") || phase3PlanMessage.startsWith("USB not ready") || phase3PlanMessage.startsWith("No direct"))
                 settingsNotice.append("\n$phase3PlanMessage")
-            resolutionHint.text = if (directModePlans.isEmpty()) "No eligible encoder mode found. Open Diagnostics to inspect or retry."
+            resolutionHint.text = if (directModePlans.isEmpty()) "No supported modes. Check Diagnostics."
                 else if (directModePlans.first().cameraAdvertises1080p && directModePlans.none { it.width == 1920 && it.height == 1080 })
-                    "1080p is camera-advertised but encoder metadata rejects it. The explicit trial is in Diagnostics."
-                else "Eligible modes for this camera. Experimental options are in Diagnostics."
+                    "1080p lacks encoder support. Trial in Diagnostics."
+                else "Experimental modes are in Diagnostics."
         }
+        refreshSelectionRows()
         phase3ReportText.text = renderPhase3Snapshot(phase3Snapshot, directModePlans)
         renderHome()
         ensurePreview()
     }
 
     private fun renderPhase3Snapshot(snapshot: ExperimentSnapshot, plans: List<DirectModePlan>): String = buildString {
+        appendLine(phase3Experiment?.audioReport() ?: "Microphone off")
         appendLine("DEVICE")
         appendLine("  " + snapshot.deviceManufacturer + " " + snapshot.deviceModel +
             " · Android " + snapshot.androidVersion + " (API " + snapshot.apiLevel + ")")
@@ -1068,6 +2004,7 @@ class MainActivity : Activity() {
     private fun isStreamActive() = phase3Experiment != null && com.camsure.profiler.session.CameraRunPolicy.active(phase3Snapshot.state)
 
     private fun showSettings(show: Boolean) {
+        closeSettingsDetail()
         hideCameraTools()
         settingsOpen = show
         settingsPage.visibility = if (show) View.VISIBLE else View.GONE
@@ -1080,21 +2017,30 @@ class MainActivity : Activity() {
     }
 
     private fun leaveSettingsOrFinish() {
+        if (detailPage != null) { closeSettingsDetail(); return }
         if (settingsOpen) { saveSettings(); showSettings(false); ensurePreview() }
+        else if (cameraTools.visibility == View.VISIBLE && activeTool != null) { activeTool = null; renderToolReadouts() }
         else if (cameraTools.visibility == View.VISIBLE) hideCameraTools()
         else finish()
     }
 
     private fun hideCameraTools() {
+        activeTool = null
+        toolEditorScroll.visibility = View.GONE
         cameraTools.visibility = View.GONE
         cameraToolsButton.contentDescription = "Show camera tools"
     }
 
     private fun saveSettings() {
+        refreshSelectionRows()
         if (!settingsLoaded || !::modes.isInitialized) return
         val address = phase4ReceiverIp.text.toString().trim()
         val editor = prefs.edit().putBoolean("usb", usbMode.isChecked)
+            .putBoolean("microphoneEnabled", microphoneEnabled.isChecked)
+            .putBoolean("microphoneMuted", microphoneMuted.isChecked)
+            .putBoolean("microphoneMusic", microphoneMusic.isChecked)
             .putBoolean("experimental4k", highResolutionTrial.isChecked).putBoolean("exact1080", exact1080Trial.isChecked)
+        inputChoices.getOrNull(microphoneInputs.selectedItemPosition - 1)?.let { editor.putString("microphoneInput", it.key) }
         if (address.isBlank() || FixedReceiverEndpoint.parseIPv4(address) != null) editor.putString("address", address)
         usbPort.text.toString().toIntOrNull()?.takeIf { it in 1..65535 }?.let { editor.putString("port", it.toString()) }
         selectedCameraRoute?.let { editor.putString("route", it.cameraId + ":" + it.physicalCameraId) }
@@ -1112,21 +2058,25 @@ class MainActivity : Activity() {
 
     private fun renderHome() {
         if (!::homeStatus.isInitialized) return
+        renderZoom()
         val active = isStreamActive()
-        homeStart.text = if (active) "Stop" else if (permissionMessage != null) "Allow Camera" else "Start"
+        homeStart.text = if (active) "■" else "▶"
+        homeStart.contentDescription = if (active) "Stop streaming to OBS" else if (permissionMessage != null) "Allow camera access" else "Start streaming to OBS"
+        homeStart.tooltipText = if (active) "Stop streaming" else "Start streaming"
         homeStart.isEnabled = phase3Snapshot.state != "stopping" && !previewStopping
         homeStatus.text = permissionMessage ?: when {
             phase3Snapshot.state == "failed" -> "Connection failed · check Settings"
             phase3Snapshot.transport?.state == "send_error" -> "Connection failed · stop and check Settings"
             phase3Snapshot.state == "running" && phase3Snapshot.transport == null -> "Timed camera test · preview resumes when stopped."
             phase3Snapshot.state == "running" && phase3Snapshot.encodedFrames > 0 -> "Streaming · ${if (usbMode.isChecked) "USB" else "Wireless"} · check OBS"
-            active -> if (phase3Snapshot.state == "stopping") "Stopping…" else "Connecting…"
+            active -> if (pendingLiveLens != null) "Switching lens…" else if (phase3Snapshot.state == "stopping") "Stopping…" else "Connecting…"
             else -> "Stopped · ${if (usbMode.isChecked) "USB Network Mode" else "Wireless"}" +
                 if (phase3PlanMessage.startsWith("Enter") || phase3PlanMessage.startsWith("USB not ready") || phase3PlanMessage.startsWith("No direct")) " · check Settings" else ""
         }
     }
 
     private fun stopPreview(then: (() -> Unit)? = null) {
+        previewRun?.let { selectedZoom = it.zoom }
         if (previewRun == null && !previewStopping) { then?.invoke(); return }
         afterPreviewStop = then
         if (!previewStopping) { previewStopping = true; previewRun?.stopByUser() }
@@ -1153,6 +2103,7 @@ class MainActivity : Activity() {
             val fps = ranges.firstOrNull { it.upper == 30 } ?: ranges.firstOrNull() ?: return
             val plan = DirectModePlan(previewSize.width, previewSize.height, "preview", 1, 1, 0, "preview", 0, fps, false, false, emptyList())
             previewRun = CameraToEncoderExperiment(this, route, plan, { snapshot ->
+                renderZoom()
                 if (snapshot.isTerminal) {
                     previewRun = null; previewStopping = false
                     val continuation = afterPreviewStop; afterPreviewStop = null
@@ -1161,7 +2112,7 @@ class MainActivity : Activity() {
                     if (activityDestroyed) { previewSurface?.release(); previewSurface = null }
                     if (continuation != null) continuation() else if (snapshot.state != "failed") ensurePreview()
                 }
-            }, previewSurface = previewSurface, previewOnly = true)
+            }, previewSurface = previewSurface, previewOnly = true, initialZoom = zoomForRoute(), initialControls = selectedControls)
             previewRun?.start()
         } catch (error: Exception) { homeStatus.text = "Preview unavailable: ${error.message}" }
     }
@@ -1229,20 +2180,38 @@ class MainActivity : Activity() {
             val restored = com.camsure.profiler.session.CameraRunPolicy.restoredIndex(
                 usbCandidates.map { it.toString() + ":" + it.interfaceIndex }, prefs.getString("usbLocal", null))
             usbAddresses.setSelection(restored?.plus(1) ?: 0)
-            usbStatus.text = if (usbCandidates.isEmpty()) "Enable USB tethering and connect the PC. USB debugging is not required."
-                else "Confirm the tethering interface/address. Changed or missing selections require explicit reselection."
+            usbStatus.text = if (usbCandidates.isEmpty()) "Connect the PC and enable USB tethering."
+                else "Confirm the phone address. Reselect if it changes."
+            if (::usbPc.isInitialized && !usbManual.isChecked) {
+                usbDiscovery?.close()
+                usbReceivers = emptyList()
+                usbPc.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("Searching for OBS PC…"))
+                usbStatus.text = "Searching for PC…"
+                usbDiscovery = com.camsure.profiler.phase4.UsbReceiverDiscovery(usbCandidates) { receivers, message ->
+                    if (!activityDestroyed && foreground && usbMode.isChecked && !isStreamActive()) {
+                        usbReceivers = receivers
+                        usbPc.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item,
+                            listOf("Select OBS PC / camera") + receivers.map { it.name })
+                        if (receivers.size == 1) usbPc.setSelection(1)
+                        usbStatus.text = message
+                        renderPhase3()
+                    }
+                }.also { it.start() }
+            }
         } catch (error: Exception) { usbStatus.text = "Network inventory failed: ${error.javaClass.simpleName}" }
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        applySettingsTheme()
+        window.decorView.requestApplyInsets()
         preview.post { transformPreview() }
     }
 
     private fun number(value: Double?): String = value?.let { String.format("%.2f", it) } ?: "—"
 
     private data class ReceiverChoice(val receiver: DiscoveredReceiver?) {
-        override fun toString(): String = receiver?.displayName ?: "Select a PC or enter its address below"
+        override fun toString(): String = receiver?.displayName ?: "Select PC"
     }
 
     private fun runtimeReportFileName(): String {

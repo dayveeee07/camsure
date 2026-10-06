@@ -1,0 +1,19 @@
+{
+  "source": "D:/Downloads/Mobile Devices/camsure-usb-network-20261002-054845.json",
+  "audio": {
+    "report": "Audio stopped: Invalid microphone clock; audio stopped; sent=2003 dropped=0 queue=0/10; muted=false; captureHz=47950.08371137001; lastPtsUs=82999987383",
+    "sampleRateHz": 48000,
+    "channels": 1,
+    "format": "pcm_s16le",
+    "blockFrames": 480,
+    "senderQueueBlocks": 10,
+    "maxQueueAgeMs": 100,
+    "clock": "boottime_capture_timestamp"
+  },
+  "runDurationSeconds": 39.503324541,
+  "transportMode": "USB_NETWORK",
+  "ssrc": 2017280279,
+  "sendFailures": 0,
+  "videoAccessUnitsSent": 1176,
+  "receiverCountersAvailable": false
+}

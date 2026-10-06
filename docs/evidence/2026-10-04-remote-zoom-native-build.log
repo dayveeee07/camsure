@@ -1,0 +1,16 @@
+MSBuild version 18.9.1+a81b43525 for .NET Framework
+
+  plugin-main.cpp
+     Creating library E:/Game Development/Apps/CamSure/plugins/obs-camsure/build_vs2026/RelWithDebInfo/obs-camsure.lib and object E:/Game Development/Apps/CamSure/plugins/obs-camsure/build_vs2026/RelWithDebInfo/obs-camsure.exp
+  Generating code
+  Finished generating code
+  obs-camsure.vcxproj -> E:\Game Development\Apps\CamSure\plugins\obs-camsure\build_vs2026\RelWithDebInfo\obs-camsure.dll
+  	Copy obs-camsure to rundir	Copy obs-camsure resources to rundir
+  camsure-audio-clock-test.vcxproj -> E:\Game Development\Apps\CamSure\plugins\obs-camsure\build_vs2026\RelWithDebInfo\camsure-audio-clock-test.exe
+  camsure-audio-converter-test.vcxproj -> E:\Game Development\Apps\CamSure\plugins\obs-camsure\build_vs2026\RelWithDebInfo\camsure-audio-converter-test.exe
+  camsure-decoder-test.vcxproj -> E:\Game Development\Apps\CamSure\plugins\obs-camsure\build_vs2026\RelWithDebInfo\camsure-decoder-test.exe
+  lifecycle.cpp
+  Generating code
+  Finished generating code
+  camsure-lifecycle-test.vcxproj -> E:\Game Development\Apps\CamSure\plugins\obs-camsure\build_vs2026\RelWithDebInfo\camsure-lifecycle-test.exe
+  camsure-receiver-process-test.vcxproj -> E:\Game Development\Apps\CamSure\plugins\obs-camsure\build_vs2026\RelWithDebInfo\camsure-receiver-process-test.exe

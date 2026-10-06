@@ -1,5 +1,17 @@
 # Capability Report JSON — Schema 1.0.0
 
+Runtime measurements add lastSampledRequestedCameraControls (focus distance in
+diopters or null for auto, focusLock, exposureCompensationSteps, aeLock, awbLock,
+torch), lastSampledReportedCameraControls (named Camera2 result values, null values
+mean unreported), and lastSampledCameraControlError. Sampled every 30 captures;
+requested controls do not attest visible application or represent full histories.
+
+The separate runtime experiment exporter now adds an optional `audio` object:
+protocol sample rate/channels/format/block and queue limits, BOOTTIME clock label,
+and a report containing route/state, sent/dropped/depth, mute, measured capture Hz
+and last capture PTS. These are sender/capture observations, not OBS receipt,
+audible microphone quality or A/V sync proof. Capability schema1.0.0 is unchanged.
+
 Reports are UTF-8 JSON objects exported with the Android document picker. The
 schema version is `1.0.0`. Camera and encoder metadata is independently
 collected; the report does not claim an end-to-end camera/encoder combination
@@ -70,3 +82,26 @@ status before comparing values. Keep `unavailable_on_api_level`, inaccessible,
 failed, partial, and unsupported values distinct. Compare camera and encoder
 data separately. Runtime capture, thermal behavior, stock-camera parity, and
 camera/encoder compatibility require separate physical-device validation.
+
+2026-10-02 additive diagnostics: transport.senderTiming contains per-session socket/AU/queue/inter-packet microsecond maxima and socket calls over 10 ms. audio.report adds overflowDrops and expiredDrops, separate from invalidClockBlocks. Timing maxima include scheduling and idle effects and do not establish packet loss or causal correlation.
+
+Zoom diagnostics: measurements adds lastSampledRequestedZoomRatio,
+lastSampledReportedZoomRatio and lastSampledZoomCrop (optional/null). Sampled
+once per 30 captures; crop zoom may report ratio 1x. Not visible-quality proof.
+
+
+## Manual exposure diagnostics (2026-10-06, additive)
+
+Runtime measurements.lastSampledRequestedCameraControls includes exposureMode
+(AUTO/MANUAL), iso and exposureTimeNs; AUTO sensor values are null. These are
+validated/clamped intent. lastSampledSubmittedExposure records AE mode, ISO,
+exposureTime/frame duration, AE lock and EV from the exact request associated with
+the sampled result. lastSampledReportedCameraControls adds result AE mode, ISO,
+exposure time and frame duration; existing numeric lastSampledSensorSensitivityIso
+and lastSampledSensorExposureTimeNs remain. exposureCapability records manual
+limits and full sensor ranges (physical-output controls remain gated).
+cameraControlInputs, cameraControlSubmissions, cameraControlFailures and
+cameraControlSubmissionMaxNs observe coalescing/submission work, not physical
+stream stability. Snapshot fields sample every 30 capture frames; counters finalize
+at teardown. Submission does not prove sensor application. See
+../../docs/MANUAL_EXPOSURE_REPORT.md and ../../docs/TESTING.md.

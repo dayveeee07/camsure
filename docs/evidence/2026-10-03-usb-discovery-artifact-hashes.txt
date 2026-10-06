@@ -1,0 +1,3 @@
+apps/android/app/build/outputs/apk/debug/app-debug.apk | 1378445 bytes | C314368CC373433A768C55E3A91545DAD87A06365A3FD31209179A8405A0393A
+plugins/obs-camsure/stage/obs-camsure/bin/64bit/obs-camsure.dll | 134144 bytes | D86BF727C87F6EBD61A6929CE5405A4603F5E15139C9677DF4E0729BDF03CCC1
+plugins/obs-camsure/stage/obs-camsure/data/receiver/CamSure.RtpReceiver.dll | 102400 bytes | 22E20556F73E43346C0E4D923F85B0767F4404D6E8601643A4D76A60FAC2A494

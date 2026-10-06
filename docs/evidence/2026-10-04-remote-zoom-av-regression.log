@@ -1,0 +1,14 @@
+PASS: 1280x720 backend=software encoded=35 decoded=70 including reset/replay, owned I420 and exact ordered PTS
+PASS: 1920x1080 backend=software encoded=35 decoded=70 including reset/replay, owned I420 and exact ordered PTS
+PASS: 3840x2160 backend=D3D11VA encoded=35 decoded=70 including reset/replay, owned I420 and exact ordered PTS
+Synthetic induced RTP packet loss
+Synthetic sender pause/restart (new stream identity)
+PASS: synthetic 1080p RTP replay sent with FU-A and stream stop/restart.
+info: [CamSure] Audio stopped pipe=camsure-test-idle-audio blocks=0 dropped=0 concealed-samples=0
+info: [CamSure] Video stopped pipe=camsure-test-idle input=0 decoded=0 submitted=0 dropped=0 resets=1 errors=0
+info: [CamSure] Source destroyed [instance=12]
+debug: source 'Idle video' destroyed
+PASS: synthetic RTP -> AU pipe -> native decoder -> OBS I420/GPU, 133 distinct frames; stop cleared output, restart, idle/partial-read removal x10, shutdown
+info: [CamSure] Plugin unloaded
+info: Freeing OBS context data
+debug: canvas 'Main' (6c69626f-6273-4c00-9d88-c5136d61696e) destroyed

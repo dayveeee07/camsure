@@ -1,0 +1,1 @@
+PASS: real receiver readiness, collision isolation, graceful Stop, five destructor/restart cycles, unavailable adapter, USB peer and missing-package failures.

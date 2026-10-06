@@ -1,0 +1,22 @@
+[
+  {
+    "timestamp_error_us": 0,
+    "output_frames": 192000,
+    "tone_residual_db": -93.74637252980335
+  },
+  {
+    "timestamp_error_us": 10,
+    "output_frames": 192000,
+    "tone_residual_db": -93.74637252980335
+  },
+  {
+    "timestamp_error_us": 100,
+    "output_frames": 192000,
+    "tone_residual_db": -16.344814506679214
+  },
+  {
+    "timestamp_error_us": 500,
+    "output_frames": 192000,
+    "tone_residual_db": 1.674643792287355
+  }
+]

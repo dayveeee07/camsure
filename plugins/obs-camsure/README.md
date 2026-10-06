@@ -7,7 +7,8 @@ Select Wireless or USB Network, choose the explicit PC adapter/IPv4 and port,
 and in USB mode enter the phone tethering IPv4. Click Start receiver, then Start
 on Android. Stop and status are available in the same source properties; connection
 edits are locked while active. Saved settings restore, but reception starts explicitly.
-Existing external receiver scenes remain compatible. Detailed setup and separate
+USB resolves the phone address automatically; Advanced retains manual peer and port setup.
+Existing saved manual USB peers and external receiver scenes remain compatible. Detailed setup and separate
 physical acceptance: ../../docs/OBS_CONNECTION_TESTING.md.
 
 Before native build/stage, run `./package-receiver.ps1` from this directory to
@@ -171,3 +172,14 @@ the repository root after building both projects with native tests enabled:
 
 This probe includes induced loss, sender restart, pipe teardown, and source
 removal. Its synthetic result does not close physical camera acceptance.
+
+## Remote zoom (2026-10-04)
+
+Use the matched updated Android APK and receiver/plugin package. Start reception
+and the phone stream, then open the CamSure Camera source properties. Camera zoom
+uses the phone's advertised range; Reset zoom returns to clamped 1x. Status shows
+requested, submitted and reported ratios separately. Physical-output routes are
+currently unavailable. Zoom is per source, including external receivers with the
+matching AU pipe. TCP on the selected media port must be permitted by the relevant
+firewall profile. UDP video/audio remain independent; failed zoom does not stop
+video. Scene load/reconnect never sends saved zoom. See TESTING.md physical gate.

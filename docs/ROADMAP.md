@@ -280,6 +280,12 @@ Optimization is backed by before/after measurements.
 
 # Phase 10 — Audio
 
+2026-10-01: user explicitly authorized optional microphone delivery within each
+camera source ahead of remaining roadmap qualification. The first bounded PCM
+slice is implemented and host-tested under D-025. Follow AUDIO_TESTING.md;
+physical microphone/listening/30-minute A/V and independent two-phone audio
+acceptance remain OPEN. Visible video drops and multicamera capacity remain open.
+
 ## Goal
 
 Add optional phone audio.
@@ -352,3 +358,7 @@ physical qualification deferred by user. Follow USB_NETWORK_TESTING.md. Exit
 requires physical route/OBS/soak/latency/cable/consumer/lifecycle/LAN checks.
 After acceptance, evaluate Camera Manual Controls Foundation; do not implement
 controls as part of USB qualification. Native USB remains a possible future fallback.
+
+2026-10-04: bounded OBS source-property remote zoom implemented under D-028.
+Host TCP/IPC/ACK/source-isolation coverage is separate from physical acceptance.
+Remote focus/exposure, management dock and Phase 6 device acceptance remain open.

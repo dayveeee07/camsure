@@ -1,5 +1,15 @@
 # OPEN_QUESTIONS.md
 
+## Q-016 — Physical microphone routing and long-run A/V qualification
+
+OPEN 2026-10-01. Optional per-camera audio is authorized and implemented under
+D-025; see AUDIO_TESTING.md. Need actual built-in and detected external input
+routing/listening, Android permission/privacy behavior, hot-plug recovery,
+capture clock qualification on each device/API, recorded 30-minute sync/drift,
+LAN/USB recovery and independent two-phone audio. Host PCM/clock/OBS probes do
+not close these gates. Unknown camera clock sources stop audio in this slice;
+an evidence-backed timestamp adapter for those devices remains future work.
+
 These questions are intentionally unresolved.
 
 Do not convert them into assumptions without evidence.
@@ -261,3 +271,9 @@ compared. See `docs/evidence/2026-09-27-samsung-sm-x115-capabilities.json`,
 `docs/evidence/2026-09-27-xiaomi-2406apnfag-capabilities.json`, and PROGRESS.md.
 Both report Android 16/API 36, so cross-API behavior remains untested. Runtime
 camera/encoder compatibility remains part of Phase 3, not this metadata question.
+
+Q-002 update — 2026-10-04: D-028 provisionally uses TCP for the authorized zoom
+control slice. Capability/status/ACK, bounded latest commands and per-source
+identity have host coverage. Permanent control protocol, authentication/pairing,
+remote focus/exposure and management dock remain open. Physical zoom and TCP
+firewall/OEM behavior remain unqualified.

@@ -1,0 +1,4 @@
+PASS: simulated USB selection/ambiguity/subnet, peer isolation, host bind, LAN defaults, generation/discontinuity, retired SSRC and 100ms expiry. No physical USB claim.
+PASS: PCM real pipe, jitter reordering, duplicate/late/stale discard, epoch reset and cancellation.
+PASS: PCM exact PTS/epoch, owned storage, wrong-source/truncated/flag rejection.
+PASS: exact PTS, owned AU, cached SPS/PPS, FU-A, sequence loss/discontinuity, stream restart isolation.

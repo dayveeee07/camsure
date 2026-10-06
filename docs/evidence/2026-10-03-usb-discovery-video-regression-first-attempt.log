@@ -1,0 +1,15 @@
+PASS: 1280x720 backend=software encoded=35 decoded=70 including reset/replay, owned I420 and exact ordered PTS
+PASS: 1920x1080 backend=software encoded=35 decoded=70 including reset/replay, owned I420 and exact ordered PTS
+PASS: 3840x2160 backend=D3D11VA encoded=35 decoded=70 including reset/replay, owned I420 and exact ordered PTS
+Synthetic induced RTP packet loss
+Synthetic sender pause/restart (new stream identity)
+PASS: synthetic 1080p RTP replay sent with FU-A and stream stop/restart.
+info: [CamSure] Video pipe=camsure-test-video input=118 decoded=118 submitted=117 AU-dropped=0 frame-replaced=0 frame-stale=0 resets=5 errors=0 input-fps=15.18 decoded-fps=15.18 resolution=1920x1080 AU-age-max=17.95ms submit-to-decoded-max=9.97ms decoded-to-tick-max=29.62ms output-copy-max=0.68ms AU-inflight=1 decoded-depth=1/1 OBS-unbuffered=1
+info: [CamSure] Decoder timing pipe=camsure-test-video backend=software GPU-transfer-avg/max=0.000/0.000ms pixel-copy-convert-avg/max=0.677/1.125ms codec-call-avg/max=0.513/4.194ms transfer-frames=0 converted-frames=118 codec-calls=354
+info: [CamSure] Plugin unloaded
+info: Freeing OBS context data
+info: [CamSure] Video stopped pipe=camsure-test-video input=130 decoded=130 submitted=130 dropped=0 resets=5 errors=0
+debug: canvas 'Main' (6c69626f-6273-4c00-9d88-c5136d61696e) destroyed
+info: [CamSure] Source destroyed [instance=1]
+debug: source 'Synthetic video probe' destroyed
+FAIL: Too few actual decoded frames reached OBS

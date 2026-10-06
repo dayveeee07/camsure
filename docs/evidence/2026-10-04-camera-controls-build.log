@@ -1,0 +1,158 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.14.5/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :app:mergeDebugNativeDebugMetadata NO-SOURCE
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:generateDebugBuildConfig UP-TO-DATE
+> Task :app:checkDebugAarMetadata UP-TO-DATE
+> Task :app:processDebugNavigationResources UP-TO-DATE
+> Task :app:compileDebugNavigationResources UP-TO-DATE
+> Task :app:generateDebugResValues UP-TO-DATE
+> Task :app:mapDebugSourceSetPaths UP-TO-DATE
+> Task :app:generateDebugResources UP-TO-DATE
+> Task :app:mergeDebugResources UP-TO-DATE
+> Task :app:packageDebugResources UP-TO-DATE
+> Task :app:parseDebugLocalResources UP-TO-DATE
+> Task :app:createDebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksDebug UP-TO-DATE
+> Task :app:processDebugMainManifest UP-TO-DATE
+> Task :app:processDebugManifest UP-TO-DATE
+> Task :app:processDebugManifestForPackage UP-TO-DATE
+> Task :app:processDebugResources UP-TO-DATE
+> Task :app:javaPreCompileDebug UP-TO-DATE
+> Task :app:mergeDebugShaders UP-TO-DATE
+> Task :app:compileDebugShaders NO-SOURCE
+> Task :app:generateDebugAssets UP-TO-DATE
+> Task :app:mergeDebugAssets UP-TO-DATE
+> Task :app:compressDebugAssets UP-TO-DATE
+> Task :app:desugarDebugFileDependencies UP-TO-DATE
+> Task :app:checkDebugDuplicateClasses UP-TO-DATE
+> Task :app:mergeExtDexDebug UP-TO-DATE
+> Task :app:mergeLibDexDebug UP-TO-DATE
+> Task :app:mergeDebugJniLibFolders UP-TO-DATE
+> Task :app:mergeDebugNativeLibs NO-SOURCE
+> Task :app:stripDebugDebugSymbols NO-SOURCE
+> Task :app:validateSigningDebug UP-TO-DATE
+> Task :app:writeDebugAppMetadata UP-TO-DATE
+> Task :app:writeDebugSigningConfigVersions UP-TO-DATE
+> Task :app:preDebugUnitTestBuild UP-TO-DATE
+> Task :app:javaPreCompileDebugUnitTest UP-TO-DATE
+> Task :app:preDebugAndroidTestBuild SKIPPED
+> Task :app:generateDebugAndroidTestResValues UP-TO-DATE
+> Task :app:extractProguardFiles UP-TO-DATE
+
+> Task :app:compileDebugKotlin
+w: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/main/java/com/camsure/profiler/ui/MainActivity.kt:224:49 'fun setDecorFitsSystemWindows(p0: Boolean): Unit' is deprecated. Deprecated in Java.
+
+> Task :app:compileDebugJavaWithJavac UP-TO-DATE
+> Task :app:dexBuilderDebug
+> Task :app:mergeDebugGlobalSynthetics UP-TO-DATE
+> Task :app:processDebugJavaRes UP-TO-DATE
+> Task :app:mergeDebugJavaResource UP-TO-DATE
+> Task :app:bundleDebugClassesToCompileJar
+> Task :app:bundleDebugClassesToRuntimeJar
+> Task :app:generateDebugLintReportModel
+> Task :app:mergeProjectDexDebug
+> Task :app:generateDebugAndroidTestLintModel
+> Task :app:generateDebugUnitTestLintModel
+> Task :app:packageDebug
+> Task :app:createDebugApkListingFileRedirect UP-TO-DATE
+> Task :app:assembleDebug
+
+> Task :app:compileDebugUnitTestKotlin FAILED
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:8:23 Unresolved reference 'ZoomMessage'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:9:69 Unresolved reference 'it'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:12:25 Unresolved reference 'ZoomMessage'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:20:19 Unresolved reference 'ZoomMessage'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:22:21 Unresolved reference 'ZoomMessage'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:24:9 Inapplicable candidate(s): fun rejected(bytes: ByteArray): Unit
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:24:33 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:24:33 Unresolved reference. None of the following candidates is applicable because of a receiver type mismatch:
+fun <T> T.apply(block: T.() -> Unit): T
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:24:39 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:24:41 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:25:9 Inapplicable candidate(s): fun rejected(bytes: ByteArray): Unit
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:25:33 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:25:33 Unresolved reference. None of the following candidates is applicable because of a receiver type mismatch:
+fun <T> T.apply(block: T.() -> Unit): T
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:25:39 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:25:41 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:26:9 Inapplicable candidate(s): fun rejected(bytes: ByteArray): Unit
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:26:33 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:26:33 Unresolved reference. None of the following candidates is applicable because of a receiver type mismatch:
+fun <T> T.apply(block: T.() -> Unit): T
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:26:39 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:26:41 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:27:18 Unresolved reference 'ZoomMessage'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ZoomProtocolTest.kt:28:18 Unresolved reference 'ZoomMessage'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbDiscoveryProtocolTest.kt:14:54 Unresolved reference 'UsbDiscoveryProtocol'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbDiscoveryProtocolTest.kt:17:20 Unresolved reference 'UsbDiscoveryProtocol'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbDiscoveryProtocolTest.kt:18:57 Unresolved reference 'UsbDiscoveryProtocol'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbDiscoveryProtocolTest.kt:19:20 Unresolved reference 'UsbDiscoveryProtocol'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbDiscoveryProtocolTest.kt:20:20 Unresolved reference 'UsbDiscoveryProtocol'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbDiscoveryProtocolTest.kt:21:20 Unresolved reference 'UsbDiscoveryProtocol'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbDiscoveryProtocolTest.kt:22:20 Unresolved reference 'UsbDiscoveryProtocol'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbDiscoveryProtocolTest.kt:23:20 Unresolved reference 'UsbDiscoveryProtocol'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbDiscoveryProtocolTest.kt:24:20 Unresolved reference 'UsbDiscoveryProtocol'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbDiscoveryProtocolTest.kt:27:20 Unresolved reference 'UsbNetworkLink'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbNetworkPolicyTest.kt:9:24 Unresolved reference 'SenderPolicy'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbNetworkPolicyTest.kt:12:22 Unresolved reference 'SenderPolicy'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbNetworkPolicyTest.kt:14:20 Unresolved reference 'EncodedByteArrayPool'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbNetworkPolicyTest.kt:15:21 Unresolved reference 'BoundedAccessUnitQueue'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbNetworkPolicyTest.kt:18:58 Unresolved reference 'PooledPayload'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbNetworkPolicyTest.kt:23:25 Unresolved reference 'close'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbNetworkPolicyTest.kt:23:50 Unresolved reference 'close'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbNetworkPolicyTest.kt:38:21 Unresolved reference 'UsbPacketPacer'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbNetworkPolicyTest.kt:38:47 Cannot infer type for value parameter 'delay'. Specify it explicitly.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbNetworkPolicyTest.kt:38:89 Unresolved reference 'SenderPolicy'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbNetworkPolicyTest.kt:47:21 Unresolved reference 'UsbPacketPacer'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbNetworkPolicyTest.kt:47:47 Cannot infer type for value parameter 'delay'. Specify it explicitly.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbNetworkPolicyTest.kt:62:21 Unresolved reference 'UsbPacketPacer'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbNetworkPolicyTest.kt:62:47 Cannot infer type for value parameter 'delay'. Specify it explicitly.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbNetworkPolicyTest.kt:68:20 Unresolved reference 'UsbNetworkLink'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbNetworkPolicyTest.kt:77:21 Unresolved reference 'BoundedAccessUnitQueue'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbNetworkPolicyTest.kt:78:20 Unresolved reference 'EncodedByteArrayPool'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbNetworkPolicyTest.kt:79:72 Unresolved reference 'PooledPayload'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/phase4/UsbNetworkPolicyTest.kt:95:19 Unresolved reference 'BoundedAccessUnitQueue'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/session/CameraRunPolicyTest.kt:9:24 Unresolved reference 'CameraRunPolicy'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/session/CameraRunPolicyTest.kt:10:24 Unresolved reference 'CameraRunPolicy'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/session/CameraRunPolicyTest.kt:12:32 Unresolved reference 'CameraRunPolicy'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/session/CameraRunPolicyTest.kt:13:32 Unresolved reference 'CameraRunPolicy'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/session/CameraRunPolicyTest.kt:17:96 Unresolved reference 'CameraRunPolicy'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/session/CameraRunPolicyTest.kt:18:86 Unresolved reference 'CameraRunPolicy'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/session/CameraRunPolicyTest.kt:23:25 Unresolved reference 'CameraRunPolicy'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/session/CameraRunPolicyTest.kt:24:20 Unresolved reference 'CameraRunPolicy'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/session/CameraRunPolicyTest.kt:25:20 Unresolved reference 'CameraRunPolicy'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/session/CameraRunPolicyTest.kt:26:20 Unresolved reference 'CameraRunPolicy'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/session/CameraRunPolicyTest.kt:26:50 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/ui/PreviewGeometryTest.kt:8:17 Unresolved reference 'PreviewGeometry'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/ui/PreviewGeometryTest.kt:18:21 Unresolved reference 'PreviewGeometry'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/ui/PreviewGeometryTest.kt:27:22 Unresolved reference 'PreviewGeometry'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/ui/PreviewGeometryTest.kt:31:23 Unresolved reference 'PreviewGeometry'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/ui/PreviewGeometryTest.kt:40:25 Unresolved reference 'PreviewGeometry'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/ui/PreviewGeometryTest.kt:46:37 'operator' modifier is required on 'fun <T> Comparable<T>.compareTo(other: T): Int'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/ui/PreviewGeometryTest.kt:46:62 'operator' modifier is required on 'fun <T> Comparable<T>.compareTo(other: T): Int'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/ui/PreviewGeometryTest.kt:47:58 'operator' modifier is required on 'fun <T> Comparable<T>.compareTo(other: T): Int'.
+e: file:///E:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/ui/PreviewGeometryTest.kt:47:99 'operator' modifier is required on 'fun <T> Comparable<T>.compareTo(other: T): Int'.
+
+> Task :app:lintAnalyzeDebugAndroidTest
+> Task :app:lintAnalyzeDebugUnitTest
+> Task :app:lintAnalyzeDebug
+w: Detected multiple Kotlin daemon sessions at 
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:compileDebugUnitTestKotlin'.
+> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction
+   > Compilation error. See log for more details
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 1m 39s
+49 actionable tasks: 13 executed, 36 up-to-date

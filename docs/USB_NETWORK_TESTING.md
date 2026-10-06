@@ -1,5 +1,29 @@
 # USB Network Mode — Operator Setup and Physical Acceptance
 
+## Simplified setup — 2026-10-03
+
+With the updated APK and OBS package:
+
+1. Connect a data-capable cable and enable USB tethering on Android.
+2. In CamSure Camera properties, enable Manage receiver in OBS, choose USB Network,
+   select the tethering adapter by name and click Start receiver.
+3. In Android Settings choose USB, tap Find PC if needed. A single receiver is selected
+   automatically; if several are found, choose its PC/camera name. Return and Start.
+4. Normal USB setup has no IP or port fields. Advanced on both sides retains manual
+   selection/address setup. Existing OBS scenes with a manual peer retain that mode.
+5. For discovery, the applicable Windows firewall profile must allow the receiver's
+   UDP 5003 traffic as well as its media port. No firewall rule is changed automatically.
+
+Physical qualification remains OPEN: test Wi-Fi/mobile data/debugging off, one phone
+and two USB phones with distinct receiver media ports; discovery at first launch,
+receiver restart, cable unplug/address change, background/return, missing/ambiguous
+gateway, blocked discovery with manual fallback, stale selection before Start,
+settings locks, saved settings and LAN regression. Confirm actual OBS images and
+repeat the accepted ten-minute baseline. Discovery names and route checks alone do
+not attest that a candidate interface is physically USB. Older manual procedures
+below remain applicable when Advanced is selected.
+
+
 All physical results are NOT RUN as of 2026-10-01. The user chose to test later.
 Use the checklist below; record failures rather than replacing them with build
 or synthetic evidence. Run from repository root in PowerShell.

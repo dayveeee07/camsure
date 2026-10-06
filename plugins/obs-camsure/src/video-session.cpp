@@ -48,7 +48,7 @@ bool read_exact(HANDLE pipe, void *destination, DWORD count, std::atomic<bool> &
 }
 template<class T> T field(const uint8_t *header, size_t offset) { T value{}; std::memcpy(&value, header + offset, sizeof(T)); return value; }
 }
-VideoSession::VideoSession(obs_source_t *s, std::string name) : source(s), pipe_name(std::move(name))
+VideoSession::VideoSession(obs_source_t *s, std::string name, std::shared_ptr<StreamClock> c) : source(s), pipe_name(std::move(name)), clock(std::move(c))
 {
  if (pipe_name.empty() || pipe_name.size() > 64 || !std::all_of(pipe_name.begin(), pipe_name.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-'; }))
   throw std::runtime_error("Invalid AU pipe name");
@@ -100,6 +100,7 @@ void VideoSession::run() noexcept
     if (error != ERROR_PIPE_CONNECTED && (error != ERROR_IO_PENDING || !complete(pipe.value, connect, stop, transferred, 0))) continue;
    }
    decoder->reset(); ++resets;
+   if (clock) clock->reset(); // a new IPC connection is a new playback epoch
    bool waiting = true; uint64_t session = 0;
    std::vector<uint8_t> configuration;
    std::deque<std::pair<int64_t, int64_t>> pending_inputs;
@@ -126,7 +127,9 @@ void VideoSession::run() noexcept
      configuration = unit.codec_configuration;
     }
     if (age > 100 || age < 0 || unit.presentation_time_us < 0 || (waiting && (!unit.keyframe || unit.codec_configuration.empty()))) { ++drops; continue; }
-    if (waiting) { origin_pts = unit.presentation_time_us; origin_obs = os_gettime_ns(); waiting = false; }
+    if (waiting) { origin_pts = unit.presentation_time_us; origin_obs = os_gettime_ns();
+     if (clock) clock->anchor(unit.session_id, origin_pts, origin_obs);
+     waiting = false; }
     last_pts = unit.presentation_time_us;
     const int64_t submit_time = qpc();
     try {
@@ -147,7 +150,8 @@ void VideoSession::run() noexcept
       if (decode_age > 100) { ++drops; return; }
       if (frame.presentation_time_us < origin_pts) { ++drops; return; }
       width = frame.width; height = frame.height;
-      const uint64_t timestamp = origin_obs + uint64_t(frame.presentation_time_us - origin_pts) * 1000;
+      const uint64_t timestamp = clock ? clock->map(unit.session_id, frame.presentation_time_us).value_or(0) : origin_obs + uint64_t(frame.presentation_time_us - origin_pts) * 1000;
+      if (!timestamp) { ++drops; return; }
       std::lock_guard<std::mutex> lock(frame_mutex);
       if (latest) ++replaced;
       latest = PendingFrame{std::move(frame), timestamp, available};

@@ -137,3 +137,51 @@ Start/Stop, no IP on main, visible setup failures in Settings, and unchanged
 accepted 720p/1080p OBS framing/smoothness. No camera/encoder/transport changes.
 
 Compact tools APK SHA256: 3719634888E9790AFA016B6AC6F1FBEC1989AC54267C13E5F486E4AE45572DFB. assembleDebug, all 13 unit tests and lintDebug passed. Log: docs/evidence/2026-10-01-camera-tools-ui-build-tests.log. Physical UI/streaming acceptance remains OPEN.
+
+## 2026-10-04 — Phone zoom acceptance (OPEN)
+
+Expand tools and drag Zoom on a supported logical/standalone rear/front route.
+Check advertised minimum (including below 1x where available), 1x and maximum;
+confirm preview and native OBS both change framing during LAN and USB streaming.
+Slide continuously for 30 seconds; verify no session restart/SSRC change, mode
+change, hang or sustained cadence regression. Stop/Start must retain the requested
+zoom on the same route; changing route resets to its clamped 1x default. Settings,
+rotation, background/return, and Stop during slider movement must remain safe.
+Physical-output routes and unsupported cameras show Zoom unavailable. Test API
+26-29 crop fallback separately; newer ratio metadata does not qualify older APIs.
+Export timed-run JSON: compare last sampled requested/reported ratio and crop with
+observed framing. Requested label is not device acceptance; digital crop may reduce
+detail. Record rejection text and verify video continues after a rejected update.
+Physical/UI/OBS checks are NOT RUN.
+
+
+## 2026-10-05 - Settings and device appearance (OPEN)
+
+Check expandable Connection, Camera & video and Microphone sections with touch
+and TalkBack. Microphone options follow its enable toggle. Confirm autosave,
+LAN/USB setup, discovery, Diagnostics and active-stream settings locks.
+Launch in light and dark mode; switch the device theme during Settings and
+streaming. Check dropdowns, text, fields, disabled controls and system bars;
+camera ownership/SSRC must stay unchanged. Repeat portrait/landscape, large text,
+API 26 and a current Android device. Physical UI/OBS checks remain OPEN.
+
+
+Two-column follow-up (2026-10-05): check 35/65 label/control alignment, wrapping
+at large font sizes and narrow portrait widths; verify Wireless/USB dropdown
+selection, relevant fields, persistence and active-stream lock. Dark mode should
+use neutral charcoal surfaces and gray accents throughout settings. Physical
+visual and streaming acceptance remain OPEN.
+
+
+## 2026-10-05 - Grouped settings and drill-down (OPEN)
+
+Verify titles above cards, label/value/chevron rows and no Settings/Done text.
+Tap Connection Type, camera/lens, resolution, receiver and microphone input:
+check available options/current checkmark, explicit selection, autosave and Back
+without selecting. Verify system Back closes selection first and camera second.
+Check Diagnostics navigation, main-list scroll retention, switches and permission
+responses. Refresh discovery/hot-plug while selecting: stale choices must not apply.
+While streaming, restart-sensitive rows/options stay disabled and mute works.
+Rotate/change system theme on both pages without a camera restart. Check large
+text, long camera/receiver labels, TalkBack and landscape. Compare native OBS
+video/audio before/after navigation. These device checks are not yet run.

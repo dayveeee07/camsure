@@ -1,0 +1,60 @@
+{
+  "source": "D:/Downloads/Mobile Devices/camsure-usb-network-20261002-062115.json",
+  "audio": {
+    "report": "Microphone stopped · input -1; sent=29066 dropped=0 overflowDrops=0 expiredDrops=0 invalidClockBlocks=0 queue=0/10; muted=false; captureHz=47999.73148556485; lastPtsUs=84964058458",
+    "sampleRateHz": 48000,
+    "channels": 1,
+    "format": "pcm_s16le",
+    "blockFrames": 480,
+    "senderQueueBlocks": 10,
+    "maxQueueAgeMs": 100,
+    "clock": "boottime_capture_timestamp"
+  },
+  "run": {
+    "mode": "continuous",
+    "previewIncluded": true,
+    "state": "stopped",
+    "startedAt": "2026-10-01T22:16:19.077Z",
+    "finishedAt": "2026-10-01T22:21:10.633Z",
+    "durationSeconds": 291.556068249,
+    "routeLabel": "Camera 0 · rear · logical route",
+    "cameraId": "0",
+    "cameraRoute": "camera_id"
+  },
+  "measurements": {
+    "captureFrames": 8738,
+    "encodedFrames": 8738,
+    "captureDroppedFrameEstimate": 1,
+    "encodedDroppedFrameEstimate": 1,
+    "processCpuAveragePercent": 58.13975459200509,
+    "processCpuPeakPercent": 70.42957042957043
+  },
+  "transport": {
+    "ssrc": 1602449795,
+    "accessUnitsSent": 8738,
+    "inFlightStaleDrops": 0,
+    "sendFailures": 0,
+    "senderTiming": "maxSocketSendUs=17474; socketSendsOver10ms=2; maxAuWorkUs=80372; maxDequeuedAgeUs=41334; maxInterPacketGapUs=216532",
+    "senderQueue": {
+      "maxQueuedBytes": 524288,
+      "maxQueueAgeMs": 100,
+      "maxQueuedUnits": 4,
+      "depth": 0,
+      "currentBytes": 0,
+      "highWaterDepth": 3,
+      "highWaterBytes": 336653,
+      "oldestItemAgeMs": 0,
+      "highWaterAgeMs": 41,
+      "queuedPresentationSpanUs": 0,
+      "enqueuedUnits": 8738,
+      "droppedForOverflow": 0,
+      "droppedAsStale": 0,
+      "droppedWhileWaitingForKeyFrame": 0,
+      "droppedOversized": 0,
+      "droppedAfterClose": 0,
+      "recoveryFlushUnits": 0,
+      "waitingForKeyFrame": false
+    },
+    "receiverCountersAvailable": false
+  }
+}

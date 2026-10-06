@@ -75,6 +75,9 @@ Agents should read these files in this order:
 
 ## Active Phase Handoff
 
+- [Optional per-camera microphone setup and acceptance](AUDIO_TESTING.md)
+  — authorized audio slice; physical routing/listening/long-run sync remains open.
+
 - [Transport-Neutral Decode → OBS implementation report](DECODE_OBS_REPORT.md)
   — implemented, host-tested and Samsung physical baseline accepted with limitations.
 

@@ -1,0 +1,6 @@
+﻿
+NIC: Remote NDIS based Internet Sharing Device
+ Id Name                       Counter  Direction     Packets          Bytes | Direction     Packets          Bytes 
+ -- ----                       -------  ---------     -------          ----- | ---------     -------          ----- 
+  1 Remote NDIS based Inter... Upper    Rx             24,381     29,097,436 | Tx                  0              0 
+

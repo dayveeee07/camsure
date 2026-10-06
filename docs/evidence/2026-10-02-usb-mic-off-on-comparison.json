@@ -1,0 +1,124 @@
+[
+  {
+    "source": "D:/Downloads/Mobile Devices/camsure-usb-network-20261002-060618.json",
+    "audio": {
+      "report": "Microphone off",
+      "sampleRateHz": 48000,
+      "channels": 1,
+      "format": "pcm_s16le",
+      "blockFrames": 480,
+      "senderQueueBlocks": 10,
+      "maxQueueAgeMs": 100,
+      "clock": "boottime_capture_timestamp"
+    },
+    "run": {
+      "mode": "continuous",
+      "previewIncluded": true,
+      "state": "stopped",
+      "startedAt": "2026-10-01T22:03:17.601Z",
+      "finishedAt": "2026-10-01T22:06:15.037Z",
+      "durationSeconds": 177.435738087,
+      "routeLabel": "Camera 0 · rear · logical route",
+      "cameraId": "0",
+      "cameraRoute": "camera_id"
+    },
+    "measurements": {
+      "captureFps": 30.006035712558713,
+      "encodedFps": 30.00603587730348,
+      "captureDroppedFrameEstimate": 0,
+      "encodedDroppedFrameEstimate": 0,
+      "processCpuAveragePercent": 50.07266175364767,
+      "batteryTemperatureCStart": 41.6,
+      "batteryTemperatureCEnd": 41.9
+    },
+    "transport": {
+      "ssrc": 3720264119,
+      "accessUnitsSent": 5315,
+      "inFlightStaleDrops": 0,
+      "sendFailures": 0,
+      "senderTiming": "maxSocketSendUs=10241; socketSendsOver10ms=1; maxAuWorkUs=50224; maxDequeuedAgeUs=22567; maxInterPacketGapUs=95138",
+      "senderQueue": {
+        "maxQueuedBytes": 524288,
+        "maxQueueAgeMs": 100,
+        "maxQueuedUnits": 4,
+        "depth": 0,
+        "currentBytes": 0,
+        "highWaterDepth": 1,
+        "highWaterBytes": 273823,
+        "oldestItemAgeMs": 0,
+        "highWaterAgeMs": 22,
+        "queuedPresentationSpanUs": 0,
+        "enqueuedUnits": 5315,
+        "droppedForOverflow": 0,
+        "droppedAsStale": 0,
+        "droppedWhileWaitingForKeyFrame": 0,
+        "droppedOversized": 0,
+        "droppedAfterClose": 0,
+        "recoveryFlushUnits": 0,
+        "waitingForKeyFrame": false
+      },
+      "receiverCountersAvailable": false
+    }
+  },
+  {
+    "source": "D:/Downloads/Mobile Devices/camsure-usb-network-20261002-061054.json",
+    "audio": {
+      "report": "Microphone stopped · input -1; sent=25889 dropped=0 overflowDrops=0 expiredDrops=0 invalidClockBlocks=0 queue=0/10; muted=false; captureHz=47999.7442466466; lastPtsUs=84344821863",
+      "sampleRateHz": 48000,
+      "channels": 1,
+      "format": "pcm_s16le",
+      "blockFrames": 480,
+      "senderQueueBlocks": 10,
+      "maxQueueAgeMs": 100,
+      "clock": "boottime_capture_timestamp"
+    },
+    "run": {
+      "mode": "continuous",
+      "previewIncluded": true,
+      "state": "stopped",
+      "startedAt": "2026-10-01T22:06:31.559Z",
+      "finishedAt": "2026-10-01T22:10:51.395Z",
+      "durationSeconds": 259.8359044,
+      "routeLabel": "Camera 0 · rear · logical route",
+      "cameraId": "0",
+      "cameraRoute": "camera_id"
+    },
+    "measurements": {
+      "captureFps": 30.002725837372985,
+      "encodedFps": 30.002726490543736,
+      "captureDroppedFrameEstimate": 1,
+      "encodedDroppedFrameEstimate": 1,
+      "processCpuAveragePercent": 85.00461454148541,
+      "batteryTemperatureCStart": 43,
+      "batteryTemperatureCEnd": 43.6
+    },
+    "transport": {
+      "ssrc": 3349814390,
+      "accessUnitsSent": 7756,
+      "inFlightStaleDrops": 1,
+      "sendFailures": 0,
+      "senderTiming": "maxSocketSendUs=40447; socketSendsOver10ms=12; maxAuWorkUs=101712; maxDequeuedAgeUs=50475; maxInterPacketGapUs=888619",
+      "senderQueue": {
+        "maxQueuedBytes": 524288,
+        "maxQueueAgeMs": 100,
+        "maxQueuedUnits": 4,
+        "depth": 0,
+        "currentBytes": 0,
+        "highWaterDepth": 4,
+        "highWaterBytes": 245291,
+        "oldestItemAgeMs": 0,
+        "highWaterAgeMs": 50,
+        "queuedPresentationSpanUs": 0,
+        "enqueuedUnits": 7759,
+        "droppedForOverflow": 0,
+        "droppedAsStale": 0,
+        "droppedWhileWaitingForKeyFrame": 27,
+        "droppedOversized": 0,
+        "droppedAfterClose": 0,
+        "recoveryFlushUnits": 2,
+        "waitingForKeyFrame": false
+      },
+      "receiverCountersAvailable": false
+    }
+  }
+]

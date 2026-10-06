@@ -1,0 +1,4 @@
+PASS drift=-200 ppm: frames=5758944 target=5758848 error=2.000 ms
+PASS drift=200 ppm: frames=5761057 target=5761152 error=-1.979 ms
+PASS: exact clean-tone preservation under +/-500 us alternating PTS jitter; continuous phase, drift bounds, mute and reset.
+PASS: shared A/V epoch clock, reset stability, stale epoch rejection, source isolation and overflow bounds.

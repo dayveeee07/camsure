@@ -76,7 +76,7 @@ void ReceiverProcess::run(std::string executable, ReceiverConfig config) noexcep
   if (std::count_if(adapters.begin(), adapters.end(), [&](const auto &a) { return a.address == selected->address; }) != 1)
    throw std::runtime_error("PC address is assigned to multiple adapters; choose an unambiguous address.");
   if (!token(selected->id, 128)) throw std::runtime_error("Unsupported adapter identifier.");
-  if (config.usb && (!selected->ethernet || !ipv4(config.peer))) throw std::runtime_error("USB requires an Ethernet adapter and the phone's tethering IPv4.");
+  if (config.usb && (!selected->ethernet || (!config.peer.empty() && !ipv4(config.peer)))) throw std::runtime_error("USB requires a tethering Ethernet adapter; check Advanced for a manual phone IPv4.");
   const auto path = std::filesystem::u8path(executable);
   if (!path.is_absolute() || !std::filesystem::is_regular_file(path)) throw std::runtime_error("Packaged receiver is missing. Install the entire CamSure package.");
   // Named events allow graceful shutdown without console signals or stdin reads.
@@ -98,7 +98,7 @@ void ReceiverProcess::run(std::string executable, ReceiverConfig config) noexcep
    throw std::runtime_error("Cannot isolate receiver I/O handles.");
   std::string args = " --bind " + selected->address + " --port " + std::to_string(config.port) + " --obs-pipe " + config.pipe +
    " --stop-event " + stop_name + " --ready-event " + ready_name;
-  if (config.usb) args += " --transport usb --adapter " + selected->id + " --peer " + config.peer + " --receive-buffer-kib 256";
+  if (config.usb) args += " --transport usb --adapter " + selected->id + (config.peer.empty() ? " --peer-auto" : " --peer " + config.peer) + " --receive-buffer-kib 256";
   auto command = L"\"" + path.wstring() + L"\"" + std::wstring(args.begin(), args.end());
   SIZE_T attributes_size = 0;
   InitializeProcThreadAttributeList(nullptr, 1, 0, &attributes_size);
@@ -139,7 +139,7 @@ void ReceiverProcess::run(std::string executable, ReceiverConfig config) noexcep
   while (WaitForSingleObject(child.value, 50) == WAIT_TIMEOUT) {
    drain();
    if (!ready.load() && WaitForSingleObject(listening_event.value, 0) == WAIT_OBJECT_0) {
-    ready.store(true); std::lock_guard<std::mutex> lock(mutex); message = "Waiting for phone — " + selected->address + ":" + std::to_string(config.port);
+    ready.store(true); std::lock_guard<std::mutex> lock(mutex); message = config.usb ? "Waiting for phone over USB — tap Find PC in CamSure" : "Waiting for phone — " + selected->address + ":" + std::to_string(config.port);
    }
    if (!stop.load() && GetTickCount64() - began > 15000 && !ready.load()) {
     std::lock_guard<std::mutex> lock(mutex); message = "Connection failure: receiver startup timed out. Retry."; failure = true; stop.store(true);

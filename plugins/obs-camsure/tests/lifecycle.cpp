@@ -9,6 +9,23 @@
 #include <stdexcept>
 #include <string>
 #include <windows.h>
+#include <atomic>
+#include <cmath>
+#include <algorithm>
+
+struct AudioProbe {
+ std::atomic<unsigned> blocks{0}, tone{0}, silence{0}, adjusted{0};
+ std::atomic<uint64_t> timestamp{0};
+};
+static void capture_audio(void *param, obs_source_t *, const audio_data *data, bool) {
+ auto &probe = *static_cast<AudioProbe *>(param);
+ const auto *samples = reinterpret_cast<const float *>(data->data[0]);
+ float peak = 0;
+ for (uint32_t i = 0; i < data->frames; ++i) peak = (std::max)(peak, std::abs(samples[i]));
+ ++probe.blocks; if (peak > 0.1f) ++probe.tone; if (peak == 0) ++probe.silence;
+ if (data->frames > 480 && data->frames <= 485) ++probe.adjusted;
+ probe.timestamp.store(data->timestamp);
+}
 
 static void require(bool ok, const char *message)
 {
@@ -62,7 +79,7 @@ static uint64_t fingerprint(obs_source_t *source, unsigned delay_ms = 100)
 
 int main(int argc, char **argv)
 {
-	if (argc != 3 && argc != 4) {
+	if (argc != 3 && argc != 4 && !(argc == 6 && std::string(argv[3]) == "--zoom")) {
 		std::fprintf(
 			stderr,
 			"Usage: camsure-lifecycle-test plugin.dll plugin-data-directory\nRun from OBS bin/64bit with that directory on PATH.\n");
@@ -75,6 +92,12 @@ int main(int argc, char **argv)
 	try {
 		started = obs_startup("en-US", nullptr, nullptr);
 		require(started, "obs_startup failed");
+        const bool test_audio = argc == 4 && std::string(argv[3]) == "--video-audio";
+        AudioProbe audio_probe, isolated_audio_probe;
+        if (test_audio) {
+            obs_audio_info audio{}; audio.samples_per_sec = 48000; audio.speakers = SPEAKERS_STEREO;
+            require(obs_reset_audio(&audio), "OBS audio initialization failed");
+        }
 		obs_video_info video{};
 		const auto graphics_path = (std::filesystem::current_path() / "libobs-d3d11.dll").u8string();
 		video.graphics_module = graphics_path.c_str();
@@ -90,6 +113,44 @@ int main(int argc, char **argv)
 		obs_module_t *module = nullptr;
 		require(obs_open_module(&module, argv[1], argv[2]) == MODULE_SUCCESS, "Plugin load failed");
         require(obs_init_module(module), "Plugin initialization failed");
+        if (argc == 6 && std::string(argv[3]) == "--zoom") {
+            for (unsigned i = 0; i < 2; ++i) {
+                auto *settings = obs_data_create();
+                obs_data_set_bool(settings, "live_video", true);
+                obs_data_set_string(settings, "au_pipe", argv[4 + i]);
+                obs_data_set_double(settings, "zoom_ratio", 7.0); // scene value must never replay
+                sources[i] = obs_source_create("camsure_camera", i ? "Zoom B" : "Zoom A", settings, nullptr);
+                obs_data_release(settings); require(sources[i] != nullptr, "Zoom source creation");
+            }
+            auto wait_zoom = [](obs_source_t *source, const char *text) {
+                for (unsigned i = 0; i < 150; ++i) {
+                    auto *props = obs_source_properties(source);
+                    const auto *status = obs_property_description(obs_properties_get(props, "zoom_status"));
+                    const bool ok = status && std::string(status).find(text) != std::string::npos;
+                    obs_properties_destroy(props); if (ok) return;
+                    os_sleep_ms(20);
+                }
+                throw std::runtime_error("Zoom status timeout");
+            };
+            wait_zoom(sources[0], "Phone requested 1.00x"); wait_zoom(sources[1], "Phone requested 1.00x");
+            auto *props = obs_source_properties(sources[0]);
+            auto *zoom = obs_properties_get(props, "zoom_ratio");
+            require(obs_property_enabled(zoom) && obs_property_float_min(zoom) == .5 && obs_property_float_max(zoom) == 8,
+                "Capability-derived OBS slider range");
+            auto *settings = obs_source_get_settings(sources[0]);
+            obs_properties_apply_settings(props, settings); // normal frontend initialization
+            obs_data_set_double(settings, "zoom_ratio", 3.25);
+            obs_property_modified(zoom, settings);
+            obs_source_update(sources[0], settings); obs_data_release(settings); obs_properties_destroy(props);
+            wait_zoom(sources[0], "camera request submitted 3.25x");
+            wait_zoom(sources[1], "camera request submitted 1.00x");
+            // Destroy A while B keeps its independent control pipe alive.
+            obs_source_release(sources[0]); sources[0] = nullptr; drain_destruction();
+            wait_zoom(sources[1], "camera request submitted 1.00x");
+            obs_source_release(sources[1]); sources[1] = nullptr; drain_destruction();
+            std::puts("PASS: real libobs capability-derived zoom slider, frontend initialization without scene replay, command ACK, two-source isolation and source destruction. Synthetic phones; physical Camera2/OBS framing untested.");
+            obs_shutdown(); return 0;
+        }
         if (argc == 4 && std::string(argv[3]) == "--managed-pair") {
             auto state = [](obs_source_t *source) {
                 auto *props = obs_source_properties(source);
@@ -199,7 +260,12 @@ int main(int argc, char **argv)
             settings = obs_source_get_settings(sources[0]);
             obs_data_set_string(settings, "connection_mode", "usb");
             props = obs_source_properties(sources[0]); obs_properties_apply_settings(props, settings);
-            require(obs_property_visible(obs_properties_get(props, "phone_ipv4")), "USB shows expected peer field");
+            require(!obs_property_visible(obs_properties_get(props, "phone_ipv4")), "Automatic USB hides peer entry");
+            require(!obs_property_visible(obs_properties_get(props, "media_port")), "Automatic USB hides media port");
+            require(obs_property_visible(obs_properties_get(props, "usb_manual")), "USB offers Advanced setup");
+            obs_data_set_bool(settings, "usb_manual", true); obs_properties_apply_settings(props, settings);
+            require(obs_property_visible(obs_properties_get(props, "phone_ipv4")), "Advanced USB exposes manual peer");
+            require(obs_property_visible(obs_properties_get(props, "media_port")), "Advanced USB exposes media port");
             obs_data_set_string(settings, "connection_mode", "lan"); obs_properties_apply_settings(props, settings);
             require(!obs_property_visible(obs_properties_get(props, "phone_ipv4")), "LAN hides USB peer field");
             obs_properties_destroy(props);
@@ -218,18 +284,29 @@ int main(int argc, char **argv)
             std::puts("PASS: managed OBS source adapter inventory, three Start/Stop cycles, field locks, USB/LAN visibility, saved settings, explicit restart after load and removal cleanup.");
             obs_shutdown(); return 0;
         }
-        if (argc == 4 && (std::string(argv[3]) == "--video" || std::string(argv[3]) == "--video-4k")) {
+        if (argc == 4 && (std::string(argv[3]) == "--video" || std::string(argv[3]) == "--video-4k" || test_audio)) {
             const bool uhd = std::string(argv[3]) == "--video-4k";
             auto *settings = obs_data_create();
             obs_data_set_bool(settings, "live_video", true);
+            obs_data_set_bool(settings, "audio_enabled", test_audio);
             obs_data_set_string(settings, "au_pipe", "camsure-test-video");
             sources[0] = obs_source_create("camsure_camera", "Synthetic video probe", settings, nullptr);
             obs_data_release(settings);
             require(sources[0] != nullptr, "Video source creation");
+            if (test_audio) obs_source_add_audio_capture_callback(sources[0], capture_audio, &audio_probe);
+            if (test_audio) {
+                settings = obs_data_create(); obs_data_set_bool(settings, "live_video", true);
+                obs_data_set_bool(settings, "audio_enabled", true);
+                obs_data_set_string(settings, "au_pipe", "camsure-test-isolated-audio");
+                sources[1] = obs_source_create("camsure_camera", "Isolated microphone source", settings, nullptr);
+                obs_data_release(settings); require(sources[1] != nullptr, "Isolated audio source creation");
+                obs_source_add_audio_capture_callback(sources[1], capture_audio, &isolated_audio_probe);
+            }
             const uint64_t blank = fingerprint(sources[0]);
             uint64_t last_pts = 0; unsigned frames = 0, empty_after_video = 0;
             bool rendered_video = false;
             bool resumed = false;
+            unsigned sync_samples = 0;
             const uint64_t began = os_gettime_ns();
             while (os_gettime_ns() - began < 14'000'000'000ULL) {
                 auto *frame = obs_source_get_frame(sources[0]);
@@ -238,6 +315,9 @@ int main(int argc, char **argv)
                     require(frame->format == VIDEO_FORMAT_I420 && frame->width == (uhd ? 3840u : 1920u) && frame->height == (uhd ? 2160u : 1080u), "Decoded OBS dimensions/format");
                     require(frame->data[0][frame->linesize[0] * 10 + 10] >= 70 && frame->data[0][frame->linesize[0] * 10 + 10] <= 95, "Decoded OBS luma");
                     if (frame->timestamp != last_pts) { last_pts = frame->timestamp; ++frames; }
+                    const auto audio_timestamp = audio_probe.timestamp.load();
+                    const auto timestamp_distance = audio_timestamp > frame->timestamp ? audio_timestamp - frame->timestamp : frame->timestamp - audio_timestamp;
+                    if (test_audio && audio_timestamp && timestamp_distance < 120000000ULL) ++sync_samples;
                     obs_source_release_frame(sources[0], frame);
                     if (!rendered_video) {
                         // get_frame consumes libobs's current frame. Let subsequent
@@ -254,22 +334,42 @@ int main(int argc, char **argv)
             require(frames >= 100, "Too few actual decoded frames reached OBS");
             require(empty_after_video > 0, "Stopped stream did not clear OBS output");
             require(resumed, "Video did not resume after stop");
+            if (test_audio) {
+                require(audio_probe.blocks > 300 && audio_probe.tone > 200 && audio_probe.silence > 20, "Audio PCM/mute output missing");
+                require(sync_samples > 50, "Too few audio/video timestamps share the playback timeline");
+                require(audio_probe.adjusted > 1, "Capture sample-clock drift was not corrected");
+                require(isolated_audio_probe.blocks == 0, "Audio leaked into an unrelated source");
+                std::printf("PASS: OBS captured audio blocks=%u tone=%u silence=%u drift-adjusted=%u shared-timeline-samples=%u isolated-source-blocks=%u\n", audio_probe.blocks.load(), audio_probe.tone.load(), audio_probe.silence.load(), audio_probe.adjusted.load(), sync_samples, isolated_audio_probe.blocks.load());
+                obs_source_remove_audio_capture_callback(sources[0], capture_audio, &audio_probe);
+                obs_source_remove_audio_capture_callback(sources[1], capture_audio, &isolated_audio_probe);
+                obs_source_release(sources[1]); sources[1] = nullptr; drain_destruction();
+            }
             obs_source_release(sources[0]); sources[0] = nullptr; drain_destruction();
             for (unsigned i = 0; i < 10; ++i) {
                 settings = obs_data_create(); obs_data_set_bool(settings, "live_video", true);
+                obs_data_set_bool(settings, "audio_enabled", test_audio);
                 obs_data_set_string(settings, "au_pipe", "camsure-test-idle");
                 auto *idle = obs_source_create("camsure_camera", "Idle video", settings, nullptr);
                 obs_data_release(settings); os_sleep_ms(25);
                 HANDLE partial = INVALID_HANDLE_VALUE;
+                HANDLE partial_audio = INVALID_HANDLE_VALUE;
                 if (i & 1) {
                     partial = CreateFileA("\\\\.\\pipe\\camsure-test-idle", GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
                     require(partial != INVALID_HANDLE_VALUE, "Partial reader test pipe connection");
                     DWORD written = 0; const char header[] = "CSAU";
                     require(WriteFile(partial, header, 4, &written, nullptr) != FALSE, "Partial header write");
                     os_sleep_ms(25);
+                    if (test_audio) {
+                        partial_audio = CreateFileA("\\\\.\\pipe\\camsure-test-idle-audio", GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+                        require(partial_audio != INVALID_HANDLE_VALUE, "Partial audio pipe connection");
+                        const char pcm_header[] = "CSAP";
+                        require(WriteFile(partial_audio, pcm_header, 4, &written, nullptr) != FALSE, "Partial audio header write");
+                        os_sleep_ms(25);
+                    }
                 }
                 obs_source_release(idle); drain_destruction();
                 if (partial != INVALID_HANDLE_VALUE) CloseHandle(partial);
+                if (partial_audio != INVALID_HANDLE_VALUE) CloseHandle(partial_audio);
             }
             std::printf("PASS: synthetic RTP -> AU pipe -> native decoder -> OBS I420/GPU, %u distinct frames; stop cleared output, restart, idle/partial-read removal x10, shutdown\n", frames);
             obs_shutdown(); return 0;

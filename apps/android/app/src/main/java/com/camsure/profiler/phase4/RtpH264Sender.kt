@@ -66,7 +66,8 @@ data class RtpH264TransportSnapshot(
     val linkState: String,
     val inFlightStaleDrops: Long,
     val currentSenderFps: Double,
-    val currentRtpBitrateBps: Double
+    val currentRtpBitrateBps: Double,
+    val senderTiming: String = ""
 )
 
 /** RTP/UDP experiment sender, owned by exactly one camera/encoder run. */
@@ -86,6 +87,7 @@ class RtpH264Sender(
     @Volatile private var linkState = if (usbLink == null) "not_applicable" else "checking"
     private val secureRandom = SecureRandom()
     private val ssrc = secureRandom.nextInt().toLong() and UINT32_MASK
+    val streamIdentity: Long get() = ssrc
     private val sequence = AtomicLong(secureRandom.nextInt(0x10000).toLong())
     private val packetCount = AtomicLong()
     private val sentByteCount = AtomicLong()
@@ -98,6 +100,12 @@ class RtpH264Sender(
     private val accessUnitCount = AtomicLong()
     private val sendFailureCount = AtomicLong()
     private val inFlightStaleCount = AtomicLong()
+    private val maxSocketSendNs = AtomicLong()
+    private val slowSocketSends = AtomicLong()
+    private val maxAuWorkNs = AtomicLong()
+    private val maxDequeuedAgeNs = AtomicLong()
+    private val maxInterPacketGapNs = AtomicLong()
+    private var previousSendEndNs = 0L
     private class StaleUsbAccessUnit : Exception()
     private var sendingQueuedAtNs = 0L
     private val malformedUnitCount = AtomicLong()
@@ -169,7 +177,8 @@ class RtpH264Sender(
             linkState = linkState,
             inFlightStaleDrops = inFlightStaleCount.get(),
             currentSenderFps = rates.first,
-            currentRtpBitrateBps = rates.second
+            currentRtpBitrateBps = rates.second,
+            senderTiming = "maxSocketSendUs=${maxSocketSendNs.get() / 1000}; socketSendsOver10ms=${slowSocketSends.get()}; maxAuWorkUs=${maxAuWorkNs.get() / 1000}; maxDequeuedAgeUs=${maxDequeuedAgeNs.get() / 1000}; maxInterPacketGapUs=${maxInterPacketGapNs.get() / 1000}"
         )
     }
 
@@ -228,6 +237,8 @@ class RtpH264Sender(
                     continue
                 }
                 unit.use {
+                    val workBeganNs = android.os.SystemClock.elapsedRealtimeNanos()
+                    maxDequeuedAgeNs.updateAndGet { old -> maxOf(old, workBeganNs - it.queuedAtNs) }
                     try {
                         sendingQueuedAtNs = it.queuedAtNs
                         sendAccessUnit(it, packetBytes)
@@ -240,6 +251,9 @@ class RtpH264Sender(
                         sendFailureCount.incrementAndGet()
                         state = "send_error"
                         queue.requestKeyFrameRecovery()
+                    } finally {
+                        val elapsed = android.os.SystemClock.elapsedRealtimeNanos() - workBeganNs
+                        maxAuWorkNs.updateAndGet { old -> maxOf(old, elapsed) }
                     }
                 }
             }
@@ -414,7 +428,17 @@ class RtpH264Sender(
             val datagram = DatagramPacket(packetBytes, RTP_HEADER_BYTES + payloadLength, endpoint.address, endpoint.port)
             checkUsbLink()
             if (usbLink != null && android.os.SystemClock.elapsedRealtimeNanos() - sendingQueuedAtNs > 100_000_000L) throw StaleUsbAccessUnit()
-            socket?.send(datagram) ?: throw IllegalStateException("RTP socket is not available.")
+            val sendBeganNs = android.os.SystemClock.elapsedRealtimeNanos()
+            if (previousSendEndNs != 0L) maxInterPacketGapNs.updateAndGet { old -> maxOf(old, sendBeganNs - previousSendEndNs) }
+            try {
+                socket?.send(datagram) ?: throw IllegalStateException("RTP socket is not available.")
+            } finally {
+                val end = android.os.SystemClock.elapsedRealtimeNanos()
+                val elapsed = end - sendBeganNs
+                maxSocketSendNs.updateAndGet { old -> maxOf(old, elapsed) }
+                if (elapsed > 10_000_000L) slowSocketSends.incrementAndGet()
+                previousSendEndNs = end
+            }
             packetCount.incrementAndGet()
             sentByteCount.addAndGet(datagram.length.toLong())
         } catch (error: Exception) {

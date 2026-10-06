@@ -21,7 +21,10 @@ internal static class Program
             return 0;
         }
         if (args.SequenceEqual(new[] { "--self-test" })) return ReceiverSelfTest.Run();
+        if (args.Length == 2 && args[0] == "--zoom-native-test") return ZoomControlSelfTest.Native(args[1]);
+        if (args.Length == 4 && args[0] == "--zoom-obs-test") return ZoomControlSelfTest.Native(args[1], args[2], args[3]);
         if (args.Length == 3 && args[0] == "--replay-test" && int.TryParse(args[2], out var testPort)) return ReplayTest.Run(args[1], testPort);
+        if (args.Length == 3 && args[0] == "--replay-av-test" && int.TryParse(args[2], out var avPort)) return ReplayTest.Run(args[1], avPort, true);
         if (!Options.TryParse(args, out var options, out var error))
         {
             Console.Error.WriteLine(error);
@@ -31,6 +34,7 @@ internal static class Program
 
         UsbNetworkSelection? usb = null;
         if (options.Usb) {
+            if (options.AutoPeer) options = options with { Peer = UsbNetworkSelection.ResolvePeer(options.AdapterId!, options.BindAddress) };
             try { usb = UsbNetworkSelection.Select(UsbNetworkSelection.Enumerate(), options.AdapterId!, options.BindAddress, options.Peer!); }
             catch (ArgumentException e) { Console.Error.WriteLine(e.Message); return 2; }
         }
@@ -47,6 +51,7 @@ internal static class Program
         Console.WriteLine("Profile: RTP PT=96, H.264 packetization-mode=1, 90 kHz clock, RFC 8285 profile 0xBEDE");
         Console.WriteLine($"transport={(options.Usb ? "USB_NETWORK" : "LAN")}, adapter={usb?.AdapterName}, adapter-id={usb?.AdapterId}, local={socket.LocalEndPoint}, expected-peer={options.Peer}, effective-receive={socket.ReceiveBufferSize}, effective-send={socket.SendBufferSize}, epoch={DateTime.UtcNow.Ticks}");
         using var discovery = options.Usb ? null : StartDiscoveryAdvertisement(options.Port, options.StopEvent is null ? null : options.BindAddress);
+        using var usbDiscovery = StartUsbDiscovery(usb, options.Peer, options.Port);
         Console.WriteLine(options.PipeName is null ? "Counter-only mode; use --obs-pipe camsure-camera-1 for OBS." : $"Encoded AU bridge: {options.PipeName}");
 
         using var lifecycle = new ReceiverLifecycle(options.StopEvent, options.ReadyEvent);
@@ -59,6 +64,11 @@ internal static class Program
 
         using var bridge = options.PipeName is null ? null : new EncodedAuPipe(options.PipeName);
         var receiver = new RtpH264Receiver(bridge, options.Usb ? 100 : 500, options.Usb);
+        using var audio = options.PipeName is null ? null : new PcmAudioPipe(options.PipeName);
+        using var zoom = options.PipeName is null ? null : StartZoom(options.BindAddress, options.Port, options.PipeName);
+        long lastZoomObservation = 0;
+        ulong zoomEpoch = 0;
+        IPAddress? videoPeer = null;
         long rejectedPeers = 0;
         var packet = new byte[RtpH264Receiver.MaxDatagramBytes];
         EndPoint remote = new IPEndPoint(IPAddress.Any, 0);
@@ -97,7 +107,19 @@ internal static class Program
                     var length = socket.ReceiveFrom(packet, ref remote);
                     receiveTiming.Received(receiveStarted, Stopwatch.GetTimestamp(), length);
                     if (options.Peer is not null && !UsbNetworkSelection.AcceptPeer(options.Peer, remote)) rejectedPeers++;
-                    else { if (options.Usb) receiver.ExpireStaleAccessUnit(Stopwatch.GetTimestamp()); receiver.Process(packet, length, Stopwatch.GetTimestamp()); }
+                    else if (PcmAudioPipe.IsAudio(packet, length)) {
+                        audio?.Submit(((IPEndPoint)remote).Address.Equals(videoPeer) ? PcmAudioPipe.Parse(packet, length, receiver.CurrentSsrc, receiver.CurrentSession, Stopwatch.GetTimestamp()) : null);
+                    }
+                    else { if (options.Usb) receiver.ExpireStaleAccessUnit(Stopwatch.GetTimestamp());
+                        var completeBefore = receiver.CompletedAccessUnits;
+                        receiver.Process(packet, length, Stopwatch.GetTimestamp());
+                        if (length >= 12 && (packet[1] & 0x7f) == 96 && BinaryPrimitives.ReadUInt32BigEndian(packet.AsSpan(8)) == receiver.CurrentSsrc) videoPeer = ((IPEndPoint)remote).Address;
+                        if (zoom is not null && receiver.CompletedAccessUnits != completeBefore && receiver.CurrentSsrc is uint stream && videoPeer is not null &&
+                            (zoomEpoch != receiver.CurrentSession || Stopwatch.GetElapsedTime(lastZoomObservation).TotalMilliseconds >= 200)) {
+                            zoom.ObserveVideo(videoPeer, stream, receiver.CurrentSession);
+                            lastZoomObservation = Stopwatch.GetTimestamp(); zoomEpoch = receiver.CurrentSession;
+                        }
+                    }
                 } else receiveTiming.Idle();
             }
             catch (SocketException socketError) when (
@@ -118,7 +140,8 @@ internal static class Program
             {
                 telemetry.Publish($"telemetry-replaced={telemetry.Replaced}, rejected-peer={rejectedPeers} " + receiver.FormatReport(clock.Elapsed - start) +
                     Environment.NewLine + receiveTiming.Report() +
-                    (bridge is null ? "" : Environment.NewLine + bridge.Report()));
+                    (bridge is null ? "" : Environment.NewLine + bridge.Report()) +
+                    (audio is null ? "" : Environment.NewLine + audio.Report()));
                 previousReport = clock.Elapsed;
             }
 
@@ -134,7 +157,20 @@ internal static class Program
         Console.WriteLine($"rejected-peer={rejectedPeers} " + receiver.FormatReport(clock.Elapsed - start));
         Console.WriteLine(receiveTiming.Report());
                 if (bridge is not null) Console.WriteLine(bridge.Report());
+        if (audio is not null) Console.WriteLine(audio.Report());
         return Volatile.Read(ref linkLost) != 0 ? 3 : 0;
+    }
+
+    private static UsbReceiverDiscovery? StartUsbDiscovery(UsbNetworkSelection? link, IPAddress? peer, int port)
+    {
+        if (link is null || peer is null) return null;
+        try { return new UsbReceiverDiscovery(link, peer, port); }
+        catch (Exception e) { Console.Error.WriteLine("USB discovery unavailable; manual connection remains available: " + e.Message); return null; }
+    }
+    private static ZoomControl? StartZoom(IPAddress bind, int port, string pipe)
+    {
+        try { return new ZoomControl(bind, port, pipe); }
+        catch (Exception e) { Console.Error.WriteLine("Remote zoom unavailable; video remains active: " + e.Message); return null; }
     }
 
     private static DnsSdReceiverAdvertisement? StartDiscoveryAdvertisement(int mediaPort, IPAddress? selectedAddress)
@@ -154,7 +190,7 @@ internal static class Program
         }
     }
 
-    internal sealed record Options(IPAddress BindAddress, int Port, int DurationSeconds, string? PipeName, bool Usb = false, string? AdapterId = null, IPAddress? Peer = null, int ReceiveBufferKiB = 64, string? StopEvent = null, string? ReadyEvent = null)
+    internal sealed record Options(IPAddress BindAddress, int Port, int DurationSeconds, string? PipeName, bool Usb = false, string? AdapterId = null, IPAddress? Peer = null, int ReceiveBufferKiB = 64, string? StopEvent = null, string? ReadyEvent = null, bool AutoPeer = false)
     {
         public static bool TryParse(string[] args, out Options options, out string error)
         {
@@ -163,6 +199,7 @@ internal static class Program
             var duration = 0;
             string? pipeName = null;
             bool usbMode = false;
+            bool autoPeer = false;
             string? adapterId = null;
             IPAddress? peer = null;
             int? receiveBufferKiB = null;
@@ -172,6 +209,7 @@ internal static class Program
                 var value = index + 1 < args.Length ? args[index + 1] : null;
                 switch (args[index])
                 {
+                    case "--peer-auto": autoPeer = true; break;
                     case "--stop-event" when value is not null && value.StartsWith("Local\\CamSure-stop-", StringComparison.Ordinal) && value.Length <= 200:
                         stopEvent = value; index++; break;
                     case "--ready-event" when value is not null && value.StartsWith("Local\\CamSure-ready-", StringComparison.Ordinal) && value.Length <= 200:
@@ -202,10 +240,12 @@ internal static class Program
                 }
             }
 
-            options = new Options(bind, port, duration, pipeName, usbMode, adapterId, peer, receiveBufferKiB ?? 64, stopEvent, readyEvent);
+            options = new Options(bind, port, duration, pipeName, usbMode, adapterId, peer, receiveBufferKiB ?? 64, stopEvent, readyEvent, autoPeer);
+            if (usbMode && port == UsbReceiverDiscovery.Port) { error = "USB port 5003 is reserved for discovery."; return false; }
+            if (autoPeer && (!usbMode || peer is not null)) { error = "--peer-auto requires USB and cannot be combined with --peer."; return false; }
             if ((stopEvent is null) != (readyEvent is null)) { error = "Managed receiver requires both lifecycle events."; return false; }
             if (!usbMode && receiveBufferKiB is not null) { error = "--receive-buffer-kib requires --transport usb (64 to 256 KiB)."; return false; }
-            if (usbMode && (adapterId is null || peer is null || !UsbNetworkSelection.Usable(bind))) { error = "USB requires --adapter ID --bind LOCAL_IPV4 --peer ANDROID_IPV4; use --list-adapters."; return false; }
+            if (usbMode && (adapterId is null || (peer is null && !autoPeer) || !UsbNetworkSelection.Usable(bind))) { error = "USB requires --adapter ID --bind LOCAL_IPV4 and --peer-auto or --peer ANDROID_IPV4; use --list-adapters."; return false; }
             if (!usbMode && (adapterId is not null || peer is not null)) { error = "--adapter/--peer require --transport usb."; return false; }
             error = string.Empty;
             return true;
@@ -233,6 +273,9 @@ internal sealed class RtpH264Receiver
     private readonly IEncodedVideoSink? _sink;
     private bool _discontinuity = true;
     private ulong _session = 1;
+    public uint? CurrentSsrc => _ssrc;
+    public ulong CurrentSession => _session;
+    public long CompletedAccessUnits => _completeAccessUnits;
     private readonly bool _usbEpoch;
     private readonly HashSet<uint> _retiredStreams = [];
     private long _retiredPackets;
