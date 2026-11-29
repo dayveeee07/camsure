@@ -22,6 +22,7 @@ endif()
 
 set(CAMSURE_OBS_APP "/Applications/OBS.app" CACHE PATH "Installed Intel OBS Studio app")
 set(CAMSURE_OBS_SOURCE "" CACHE PATH "Optional source tree matching the installed OBS version")
+include(FetchContent)
 set(obs_frameworks "${CAMSURE_OBS_APP}/Contents/Frameworks")
 find_library(obs_lib NAMES libobs obs PATHS "${obs_frameworks}" NO_DEFAULT_PATH REQUIRED)
 execute_process(
@@ -32,7 +33,6 @@ if(NOT CAMSURE_OBS_SOURCE)
   if(NOT obs_version MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
     message(FATAL_ERROR "Could not infer an OBS release tag for '${obs_version}'. Set CAMSURE_OBS_SOURCE.")
   endif()
-  include(FetchContent)
   FetchContent_Declare(obs_headers
     URL "https://github.com/obsproject/obs-studio/archive/refs/tags/${obs_version}.tar.gz"
     SOURCE_SUBDIR camsure-headers-only
@@ -41,14 +41,26 @@ if(NOT CAMSURE_OBS_SOURCE)
   FetchContent_MakeAvailable(obs_headers)
   set(CAMSURE_OBS_SOURCE "${obs_headers_SOURCE_DIR}")
 endif()
+FetchContent_Declare(simde_headers
+  URL "https://codeload.github.com/simd-everywhere/simde/tar.gz/refs/tags/v0.8.2"
+  URL_HASH SHA256=ed2a3268658f2f2a9b5367628a85ccd4cf9516460ed8604eed369653d49b25fb
+  SOURCE_SUBDIR camsure-headers-only
+  TLS_VERIFY TRUE
+)
+FetchContent_MakeAvailable(simde_headers)
+
 set(obs_headers_dir "${CAMSURE_OBS_SOURCE}/libobs")
 set(OBS_RELEASE_CANDIDATE 0)
 set(OBS_BETA 0)
 configure_file("${obs_headers_dir}/obsconfig.h.in" "${CMAKE_CURRENT_BINARY_DIR}/obsconfig.h" @ONLY)
+set(simde_license "${CMAKE_CURRENT_BINARY_DIR}/LICENSE-SIMDe")
+configure_file("${simde_headers_SOURCE_DIR}/COPYING" "${simde_license}" COPYONLY)
+set_source_files_properties("${simde_license}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 
-add_library(obs-camsure MODULE macos-camera.cpp wireless-video.cpp)
+add_library(obs-camsure MODULE macos-camera.cpp wireless-video.cpp "${simde_license}")
 target_compile_features(obs-camsure PRIVATE cxx_std_17)
-target_include_directories(obs-camsure SYSTEM PRIVATE "${obs_headers_dir}" "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(obs-camsure SYSTEM PRIVATE
+  "${obs_headers_dir}" "${CMAKE_CURRENT_BINARY_DIR}" "${simde_headers_SOURCE_DIR}")
 target_link_libraries(obs-camsure PRIVATE "${obs_lib}" dns_sd)
 foreach(framework CoreFoundation CoreMedia CoreVideo SystemConfiguration VideoToolbox)
   find_library(camsure_${framework} NAMES ${framework} REQUIRED)
