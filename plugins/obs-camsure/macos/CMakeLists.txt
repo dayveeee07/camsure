@@ -61,7 +61,8 @@ add_library(obs-camsure MODULE macos-camera.cpp wireless-video.cpp "${simde_lice
 target_compile_features(obs-camsure PRIVATE cxx_std_17)
 target_include_directories(obs-camsure SYSTEM PRIVATE
   "${obs_headers_dir}" "${CMAKE_CURRENT_BINARY_DIR}" "${simde_headers_SOURCE_DIR}")
-target_link_libraries(obs-camsure PRIVATE "${obs_lib}" dns_sd)
+# macOS exports Bonjour's DNSService APIs through the default system library.
+target_link_libraries(obs-camsure PRIVATE "${obs_lib}")
 foreach(framework CoreFoundation CoreMedia CoreVideo SystemConfiguration VideoToolbox)
   find_library(camsure_${framework} NAMES ${framework} REQUIRED)
   target_link_libraries(obs-camsure PRIVATE "${camsure_${framework}}")
