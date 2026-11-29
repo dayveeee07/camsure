@@ -44,9 +44,9 @@ jobs:
           cmake --install "$build" --prefix "$payload"
           bundle="$payload/obs-camsure.plugin"
           binary="$bundle/Contents/MacOS/obs-camsure"
-          xcrun lipo -verify_arch x86_64 "$binary"
+          xcrun lipo "$binary" -verify_arch x86_64
           xcrun vtool -show-build "$binary" | tee "$build/deployment.txt"
-          grep -E 'minos 13\.0(\.0)?$' "$build/deployment.txt"
+          grep -E 'minos[[:space:]]+13\.0(\.0)?[[:space:]]*$' "$build/deployment.txt"
           codesign --verify --strict --verbose=2 "$bundle"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist" | grep -Fx obs-camsure
           cp plugins/obs-camsure/LICENSE "$payload/LICENSE"
