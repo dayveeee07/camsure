@@ -1,0 +1,567 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "wireless-video.hpp"
+
+#include <obs-module.h>
+#include <util/platform.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreMedia/CoreMedia.h>
+#include <CoreVideo/CoreVideo.h>
+#include <SystemConfiguration/SystemConfiguration.h>
+#include <VideoToolbox/VideoToolbox.h>
+#include <arpa/inet.h>
+#include <dns_sd.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <type_traits>
+#include <utility>
+
+OBS_DECLARE_MODULE()
+
+MODULE_EXPORT const char *obs_module_description(void)
+{
+ return "CamSure wireless H.264 camera sources for macOS";
+}
+
+namespace {
+using namespace std::chrono_literals;
+using namespace camsure::wireless;
+using Clock = std::chrono::steady_clock;
+
+template<typename Ref> struct CFDeleter {
+ void operator()(Ref value) const { CFRelease(value); }
+};
+template<typename Ref> using CFPtr = std::unique_ptr<std::remove_pointer_t<Ref>, CFDeleter<Ref>>;
+using Image = CFPtr<CVImageBufferRef>;
+
+void check_status(OSStatus status, const char *operation)
+{
+ if (status != noErr) throw std::runtime_error(std::string(operation) + " failed (" + std::to_string(status) + ")");
+}
+
+class Decoder {
+public:
+ ~Decoder() { reset(); }
+
+ void reset()
+ {
+  if (session) VTDecompressionSessionInvalidate(session.get());
+  session.reset();
+  format.reset();
+ }
+
+ Image decode(const AccessUnit &unit)
+ {
+  if (unit.keyframe && (!session || unit.discontinuity || unit.sps != sps || unit.pps != pps))
+   configure(unit);
+  if (!session) return {};
+
+  CMBlockBufferRef block_ref = nullptr;
+  check_status(CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault, nullptr, unit.avcc.size(),
+   kCFAllocatorDefault, nullptr, 0, unit.avcc.size(), kCMBlockBufferAssureMemoryNowFlag, &block_ref), "H.264 buffer");
+  CFPtr<CMBlockBufferRef> block(block_ref);
+  check_status(CMBlockBufferReplaceDataBytes(unit.avcc.data(), block.get(), 0, unit.avcc.size()), "H.264 copy");
+  CMSampleBufferRef sample_ref = nullptr;
+  const CMSampleTimingInfo timing{kCMTimeInvalid, CMTimeMake(unit.pts_us, 1000000), kCMTimeInvalid};
+  const auto size = unit.avcc.size();
+  check_status(CMSampleBufferCreateReady(kCFAllocatorDefault, block.get(), format.get(), 1,
+   1, &timing, 1, &size, &sample_ref), "H.264 sample");
+  CFPtr<CMSampleBufferRef> sample(sample_ref);
+  if (!unit.keyframe) {
+   const auto attachments = CMSampleBufferGetSampleAttachmentsArray(sample.get(), true);
+   if (attachments && CFArrayGetCount(attachments)) {
+    auto flags = static_cast<CFMutableDictionaryRef>(const_cast<void *>(CFArrayGetValueAtIndex(attachments, 0)));
+    CFDictionarySetValue(flags, kCMSampleAttachmentKey_NotSync, kCFBooleanTrue);
+   }
+  }
+
+  // With neither asynchronous nor temporal processing flags, the callback
+  // completes before DecodeFrame returns, so this refcon stays on the stack.
+  Output output;
+  const auto flags = static_cast<VTDecodeFrameFlags>(0);
+  check_status(VTDecompressionSessionDecodeFrame(session.get(), sample.get(), flags, &output, nullptr), "H.264 decode");
+  check_status(output.status, "H.264 output");
+  return std::move(output.image);
+ }
+
+private:
+ struct Output {
+  Image image;
+  OSStatus status = noErr;
+ };
+
+ static void decoded(void *, void *ref, OSStatus status, VTDecodeInfoFlags, CVImageBufferRef image, CMTime, CMTime)
+ {
+  auto &output = *static_cast<Output *>(ref);
+  output.status = status;
+  if (status == noErr && image) {
+   CVBufferRetain(image);
+   output.image.reset(image);
+  }
+ }
+
+ void configure(const AccessUnit &unit)
+ {
+  reset();
+  const uint8_t *sets[]{unit.sps.data(), unit.pps.data()};
+  const size_t lengths[]{unit.sps.size(), unit.pps.size()};
+  CMFormatDescriptionRef format_ref = nullptr;
+  check_status(CMVideoFormatDescriptionCreateFromH264ParameterSets(kCFAllocatorDefault,
+   2, sets, lengths, 4, &format_ref), "H.264 format");
+  format.reset(format_ref);
+  const auto dimensions = CMVideoFormatDescriptionGetDimensions(format.get());
+  if (dimensions.width < 2 || dimensions.height < 2 || dimensions.width > 4096 || dimensions.height > 4096)
+   throw std::runtime_error("Unsupported H.264 dimensions");
+
+  const int32_t pixel_format = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+  CFPtr<CFNumberRef> pixel(CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pixel_format));
+  if (!pixel) throw std::runtime_error("Could not allocate video format");
+  const void *keys[]{kCVPixelBufferPixelFormatTypeKey};
+  const void *values[]{pixel.get()};
+  CFPtr<CFDictionaryRef> attributes(CFDictionaryCreate(kCFAllocatorDefault, keys, values, 1,
+   &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
+  if (!attributes) throw std::runtime_error("Could not allocate video attributes");
+  const VTDecompressionOutputCallbackRecord callback{decoded, nullptr};
+  VTDecompressionSessionRef session_ref = nullptr;
+  check_status(VTDecompressionSessionCreate(kCFAllocatorDefault, format.get(), nullptr, attributes.get(),
+   &callback, &session_ref), "VideoToolbox session");
+  session.reset(session_ref);
+  VTSessionSetProperty(session.get(), kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
+  sps = unit.sps;
+  pps = unit.pps;
+ }
+
+ CFPtr<CMVideoFormatDescriptionRef> format;
+ CFPtr<VTDecompressionSessionRef> session;
+ std::vector<uint8_t> sps, pps;
+};
+
+struct Socket {
+ int fd = -1;
+ ~Socket() { if (fd >= 0) close(fd); }
+};
+
+std::string pc_name()
+{
+ CFPtr<CFStringRef> name(SCDynamicStoreCopyLocalHostName(nullptr));
+ char hostname[256]{};
+ if (name && CFStringGetCString(name.get(), hostname, sizeof(hostname), kCFStringEncodingUTF8))
+  return hostname;
+ return "Mac";
+}
+
+struct Advertisement {
+ explicit Advertisement(std::string slot_id) : id(std::move(slot_id)), pc(pc_name()) {}
+ ~Advertisement() { if (ref) DNSServiceRefDeallocate(ref); }
+
+ void publish(uint16_t port, const std::string &name)
+ {
+  struct Record {
+   explicit Record() { TXTRecordCreate(&record, uint16_t(sizeof(buffer)), buffer); }
+   ~Record() { TXTRecordDeallocate(&record); }
+   void set(const char *key, const std::string &value)
+   {
+    check_status(TXTRecordSetValue(&record, key, uint8_t(value.size()), value.data()), "Bonjour TXT");
+   }
+   uint8_t buffer[512];
+   TXTRecordRef record;
+  } txt;
+  txt.set("version", "1");
+  txt.set("protocol", "rtp-h264");
+  txt.set("transport", "udp");
+  txt.set("slot", "1");
+  txt.set("id", id);
+  txt.set("name", name);
+  txt.set("pc", pc);
+  const auto length = TXTRecordGetLength(&txt.record);
+  const auto data = TXTRecordGetBytesPtr(&txt.record);
+  if (ref) {
+   check_status(DNSServiceUpdateRecord(ref, nullptr, 0, length, data, 0), "Bonjour update");
+  } else {
+   const auto instance = "CamSure-" + id + "-" + std::to_string(port);
+   check_status(DNSServiceRegister(&ref, 0, 0, instance.c_str(), "_camsure-rtp._udp", "local.",
+    nullptr, htons(port), length, data, registered, this), "Bonjour registration");
+  }
+ }
+
+ static void registered(DNSServiceRef, DNSServiceFlags, DNSServiceErrorType status,
+  const char *, const char *, const char *, void *context)
+ {
+  auto &advertisement = *static_cast<Advertisement *>(context);
+  advertisement.error = status;
+  advertisement.ready = status == kDNSServiceErr_NoError;
+ }
+
+ std::string id, pc;
+ DNSServiceRef ref = nullptr;
+ DNSServiceErrorType error = kDNSServiceErr_NoError;
+ bool ready = false;
+};
+
+enum class Status { stopped, starting, available, connecting, live, failed };
+
+std::string source_name(obs_source_t *source)
+{
+ const char *name = obs_source_get_name(source);
+ std::string text = name ? name : "Camera";
+ if (text.size() > 192) {
+  size_t end = 192;
+  while (end && (static_cast<unsigned char>(text[end]) & 0xc0) == 0x80) --end;
+  text.resize(end);
+ }
+ return text.empty() ? "Camera" : text;
+}
+
+struct PendingFrame {
+ Image image;
+ uint64_t timestamp = 0, generation = 0;
+ Time available;
+};
+
+class Receiver {
+public:
+ Receiver(std::string id, std::string name) : advertised_name(std::move(name))
+ {
+  worker = std::thread([this, id = std::move(id)] { run(id); });
+ }
+
+ ~Receiver()
+ {
+  stop.store(true);
+  worker.join();
+ }
+
+ Status status() const { return current.load(); }
+
+ void rename(std::string name)
+ {
+  std::lock_guard<std::mutex> lock(mutex);
+  advertised_name = std::move(name);
+ }
+
+ void present(obs_source_t *source)
+ {
+  PendingFrame pending;
+  bool clear = false;
+  {
+   std::lock_guard<std::mutex> lock(mutex);
+   clear = std::exchange(clear_output, false);
+   pending = std::move(latest);
+  }
+  if (clear) obs_source_output_video(source, nullptr);
+  if (!pending.image || Clock::now() - pending.available >= 100ms) return;
+  auto *image = pending.image.get();
+  if (CVPixelBufferGetPlaneCount(image) != 2 ||
+      CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return;
+  obs_source_frame frame{};
+  frame.format = VIDEO_FORMAT_NV12;
+  frame.width = uint32_t(CVPixelBufferGetWidth(image));
+  frame.height = uint32_t(CVPixelBufferGetHeight(image));
+  for (size_t plane = 0; plane < 2; ++plane) {
+   frame.data[plane] = static_cast<uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(image, plane));
+   frame.linesize[plane] = uint32_t(CVPixelBufferGetBytesPerRowOfPlane(image, plane));
+  }
+  frame.timestamp = pending.timestamp;
+  const auto matrix = CVBufferCopyAttachment(image, kCVImageBufferYCbCrMatrixKey, nullptr);
+  const bool bt601 = matrix && CFEqual(matrix, kCVImageBufferYCbCrMatrix_ITU_R_601_4);
+  if (matrix) CFRelease(matrix);
+  frame.full_range = CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
+  video_format_get_parameters(bt601 ? VIDEO_CS_601 : VIDEO_CS_709, frame.full_range ? VIDEO_RANGE_FULL : VIDEO_RANGE_PARTIAL,
+   frame.color_matrix, frame.color_range_min, frame.color_range_max);
+  if (frame.data[0] && frame.data[1]) {
+   obs_source_output_video(source, &frame); // libobs copies the planes before returning.
+   std::lock_guard<std::mutex> lock(mutex);
+   if (pending.generation == generation) {
+    last_presented = Clock::now();
+    ++presented_frames;
+   }
+  }
+  CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
+ }
+
+private:
+ void flush(uint64_t lease)
+ {
+  std::lock_guard<std::mutex> lock(mutex);
+  generation = lease;
+  latest = {};
+  clear_output = true;
+  last_presented = {};
+ }
+
+ void run(const std::string &id) noexcept
+ {
+  try {
+   receive(id);
+  } catch (const std::exception &error) {
+   blog(LOG_ERROR, "[CamSure] Mac Wi-Fi receiver stopped: %s", error.what());
+   flush(0);
+   current.store(Status::failed);
+  }
+ }
+
+ void receive(const std::string &id)
+ {
+  Slot slot(id);
+  Socket media{socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)};
+  if (media.fd < 0) throw std::runtime_error("Could not open a Wi-Fi UDP socket");
+  const int buffer_size = 256 * 1024;
+  setsockopt(media.fd, SOL_SOCKET, SO_RCVBUF, &buffer_size, sizeof(buffer_size));
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_len = sizeof(address);
+  if (bind(media.fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0)
+   throw std::runtime_error("Could not bind the Wi-Fi receiver");
+  socklen_t address_size = sizeof(address);
+  if (getsockname(media.fd, reinterpret_cast<sockaddr *>(&address), &address_size) != 0)
+   throw std::runtime_error("Could not read the Wi-Fi receiver port");
+  const auto port = ntohs(address.sin_port);
+
+  Advertisement discovery(id);
+  std::string published_name;
+  H264Reassembler reassembler;
+  Decoder decoder;
+  auto last_report = Clock::now();
+  uint64_t lease = 0, packet_count = 0, decoded_count = 0, decode_failures = 0;
+  uint64_t obs_origin = 0;
+  int64_t pts_origin = 0;
+  bool waiting = true;
+
+  while (!stop.load()) {
+   std::string name;
+   {
+    std::lock_guard<std::mutex> lock(mutex);
+    name = advertised_name;
+   }
+   if (published_name != name) {
+    discovery.publish(port, name);
+    published_name = std::move(name);
+   }
+   pollfd descriptors[]{{media.fd, POLLIN, 0}, {DNSServiceRefSockFD(discovery.ref), POLLIN, 0}};
+   if (descriptors[1].fd < 0) throw std::runtime_error("Could not open Bonjour socket");
+   if (poll(descriptors, 2, 20) < 0) {
+    if (errno == EINTR) continue;
+    throw std::runtime_error("Wi-Fi receiver poll failed");
+   }
+   if ((descriptors[0].revents | descriptors[1].revents) & (POLLERR | POLLHUP | POLLNVAL))
+    throw std::runtime_error("Wi-Fi or Bonjour socket closed");
+   if (descriptors[1].revents & POLLIN) {
+    check_status(DNSServiceProcessResult(discovery.ref), "Bonjour");
+    check_status(discovery.error, "Bonjour registration");
+   }
+   const auto now = Clock::now();
+   slot.expire(now);
+   reassembler.expire(now);
+   Time presented;
+   {
+    std::lock_guard<std::mutex> lock(mutex);
+    presented = last_presented;
+   }
+   bool live = lease == slot.generation() && presented != Time{} && now - presented < 2s;
+   if (descriptors[0].revents & POLLIN) {
+    uint8_t data[max_datagram + 1];
+    sockaddr_in peer{};
+    socklen_t peer_size = sizeof(peer);
+    const auto received = recvfrom(media.fd, data, sizeof(data), MSG_DONTWAIT, reinterpret_cast<sockaddr *>(&peer), &peer_size);
+    if (received < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+     throw std::runtime_error("Could not read the Wi-Fi camera datagram");
+    if (received > 0) {
+     const auto length = size_t(received);
+     if (Slot::is_message(data, length)) {
+      const auto response = slot.reply(data, length, peer.sin_addr.s_addr, now, live);
+      if (response)
+       sendto(media.fd, response->data(), response->size(), MSG_DONTWAIT, reinterpret_cast<sockaddr *>(&peer), peer_size);
+     } else if (slot.accepts(data, length, peer.sin_addr.s_addr)) {
+      ++packet_count;
+      auto unit = reassembler.receive(data, length, now);
+      if (unit && (!waiting || unit->keyframe)) {
+       try {
+        auto image = decoder.decode(*unit);
+        if (waiting || unit->discontinuity) {
+         obs_origin = os_gettime_ns();
+         pts_origin = unit->pts_us;
+        }
+        waiting = false;
+        if (image) {
+         const auto available = Clock::now();
+         ++decoded_count;
+         const auto offset = uint64_t(unit->pts_us - pts_origin);
+         // Reanchor on a time jump so the source never schedules far into the future.
+         const auto host_now = os_gettime_ns();
+         const auto host_elapsed_us = (host_now - obs_origin) / 1000;
+         if (offset > host_elapsed_us + 100000 || offset + 100000 < host_elapsed_us) {
+          obs_origin = host_now;
+          pts_origin = unit->pts_us;
+         }
+         if (available - now < 100ms) {
+          const auto timestamp = obs_origin + uint64_t(unit->pts_us - pts_origin) * 1000;
+          std::lock_guard<std::mutex> lock(mutex);
+          latest = PendingFrame{std::move(image), timestamp, lease, available};
+         }
+        }
+       } catch (const std::exception &error) {
+        if (++decode_failures < 5 || decode_failures % 100 == 0)
+         blog(LOG_WARNING, "[CamSure] Mac Wi-Fi decode recovery: %s", error.what());
+        decoder.reset();
+        waiting = true;
+       }
+      }
+     }
+    }
+   }
+   if (lease != slot.generation()) {
+    lease = slot.generation();
+    live = false;
+    reassembler = {};
+    decoder.reset();
+    waiting = true;
+    flush(lease);
+   }
+   if (presented != Time{} && now - presented >= 2s) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (last_presented == presented) {
+     clear_output = true;
+     last_presented = {};
+    }
+   }
+   current.store(!discovery.ready ? Status::starting : !slot.reserved() ? Status::available :
+    live ? Status::live : Status::connecting);
+   if (now - last_report >= 5s && (slot.reserved() || packet_count)) {
+    uint64_t submitted;
+    {
+     std::lock_guard<std::mutex> lock(mutex);
+     submitted = presented_frames;
+    }
+    blog(LOG_INFO, "[CamSure] Mac Wi-Fi slot=%s port=%u packets=%llu decoded=%llu submitted=%llu decode-errors=%llu",
+     id.c_str(), unsigned(port), static_cast<unsigned long long>(packet_count), static_cast<unsigned long long>(decoded_count),
+     static_cast<unsigned long long>(submitted), static_cast<unsigned long long>(decode_failures));
+    last_report = now;
+   }
+  }
+ }
+
+ std::mutex mutex;
+ std::string advertised_name;
+ PendingFrame latest;
+ Time last_presented;
+ uint64_t generation = 0, presented_frames = 0;
+ bool clear_output = false;
+ std::atomic<Status> current{Status::starting};
+ std::atomic<bool> stop{false};
+ std::thread worker;
+};
+
+struct Source {
+ explicit Source(obs_source_t *source) : obs(source) {}
+ obs_source_t *obs;
+ std::atomic<bool> enabled{true}, start_requested{true};
+ std::atomic<Status> status{Status::starting};
+ std::unique_ptr<Receiver> receiver;
+ std::string name;
+};
+
+const char *label(Status status)
+{
+ switch (status) {
+ case Status::stopped: return "Wi-Fi receiver stopped";
+ case Status::starting: return "Starting Wi-Fi receiver…";
+ case Status::available: return "Available. Select this camera slot on your phone.";
+ case Status::connecting: return "Waiting for video from the phone…";
+ case Status::live: return "Live in OBS";
+ case Status::failed: return "Wi-Fi receiver failed. See the OBS log.";
+ }
+ return "";
+}
+
+void tick(void *data, float) noexcept
+{
+ auto &source = *static_cast<Source *>(data);
+ auto status = source.status.load();
+ try {
+  if (!source.enabled.load()) {
+   if (source.receiver) {
+    source.receiver.reset();
+    obs_source_output_video(source.obs, nullptr);
+   }
+   status = Status::stopped;
+  } else {
+   if (source.start_requested.exchange(false) && (!source.receiver || source.receiver->status() == Status::failed)) {
+    const char *uuid = obs_source_get_uuid(source.obs);
+    std::string id = uuid ? uuid : "";
+    id.erase(std::remove(id.begin(), id.end(), '-'), id.end());
+    std::transform(id.begin(), id.end(), id.begin(), [](char c) {
+     return c >= 'A' && c <= 'F' ? char(c - 'A' + 'a') : c;
+    });
+    source.name = source_name(source.obs);
+    source.receiver = std::make_unique<Receiver>(std::move(id), source.name);
+   }
+   if (source.receiver) {
+    auto name = source_name(source.obs);
+    if (name != source.name) {
+     source.name = std::move(name);
+     source.receiver->rename(source.name);
+    }
+    source.receiver->present(source.obs);
+    status = source.receiver->status();
+   }
+  }
+ } catch (const std::exception &error) {
+  blog(LOG_ERROR, "[CamSure] Mac Wi-Fi source failed: %s", error.what());
+  status = Status::failed;
+ }
+ if (source.status.exchange(status) != status) obs_source_update_properties(source.obs);
+}
+
+obs_properties_t *properties(void *data)
+{
+ auto *source = static_cast<Source *>(data);
+ auto *props = obs_properties_create();
+ const auto status = source ? source->status.load() : Status::starting;
+ obs_properties_add_text(props, "status", label(status), OBS_TEXT_INFO);
+ auto *start = obs_properties_add_button2(props, "start", "Start receiver",
+  [](obs_properties_t *, obs_property_t *, void *context) {
+   auto &source = *static_cast<Source *>(context);
+   source.enabled.store(true);
+   source.start_requested.store(true);
+   return false;
+  }, source);
+ auto *stop = obs_properties_add_button2(props, "stop", "Stop receiver",
+  [](obs_properties_t *, obs_property_t *, void *context) {
+   static_cast<Source *>(context)->enabled.store(false);
+   return false;
+  }, source);
+ obs_property_set_enabled(start, source && (status == Status::stopped || status == Status::failed));
+ obs_property_set_enabled(stop, source && status != Status::stopped && status != Status::failed);
+ return props;
+}
+}
+
+bool obs_module_load(void)
+{
+ obs_source_info info{};
+ info.id = "camsure_camera";
+ info.type = OBS_SOURCE_TYPE_INPUT;
+ info.output_flags = OBS_SOURCE_ASYNC_VIDEO;
+ info.get_name = [](void *) { return "CamSure Camera"; };
+ info.create = [](obs_data_t *, obs_source_t *obs) -> void * {
+  obs_source_set_async_unbuffered(obs, true);
+  return new (std::nothrow) Source(obs);
+ };
+ info.destroy = [](void *data) { delete static_cast<Source *>(data); };
+ info.get_properties = properties;
+ info.video_tick = tick;
+ info.icon_type = OBS_ICON_TYPE_CAMERA;
+ obs_register_source(&info);
+ blog(LOG_INFO, "[CamSure] macOS Wi-Fi plugin loaded");
+ return true;
+}

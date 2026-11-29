@@ -1,0 +1,64 @@
+name: CamSure Intel Mac Wi-Fi
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["codex/macos-wifi-build"]
+
+permissions:
+  contents: read
+
+jobs:
+  intel-ventura:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    env:
+      OBS_VERSION: "33.0.3"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Get Intel OBS
+        shell: bash
+        run: |
+          set -euo pipefail
+          release="https://github.com/obsproject/obs-studio/releases/download/${OBS_VERSION}"
+          image="$RUNNER_TEMP/OBS-Intel.dmg"
+          curl --fail --location --retry 3 --output "$image" "$release/OBS-Studio-${OBS_VERSION}-macOS-Intel.dmg"
+          echo "45269723d1265563524cb3d635fe090a0b0e1104e3a2eb02ee5355bd16742903  $image" | shasum -a 256 -c
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/obs-volume" "$image"
+          test -d "$RUNNER_TEMP/obs-volume/OBS.app"
+
+      - name: Build and verify the Ventura plugin
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="$RUNNER_TEMP/camsure-build"
+          cmake -S plugins/obs-camsure/macos -B "$build" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            "-DCAMSURE_OBS_APP=$RUNNER_TEMP/obs-volume/OBS.app"
+          cmake --build "$build" --parallel
+          ctest --test-dir "$build" --output-on-failure
+          payload="$RUNNER_TEMP/CamSure-Mac-Intel-WiFi"
+          cmake --install "$build" --prefix "$payload"
+          bundle="$payload/obs-camsure.plugin"
+          binary="$bundle/Contents/MacOS/obs-camsure"
+          xcrun lipo -verify_arch x86_64 "$binary"
+          xcrun vtool -show-build "$binary" | tee "$build/deployment.txt"
+          grep -E 'minos 13\.0(\.0)?$' "$build/deployment.txt"
+          codesign --verify --strict --verbose=2 "$bundle"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist" | grep -Fx obs-camsure
+          cp plugins/obs-camsure/LICENSE "$payload/LICENSE"
+          cp plugins/obs-camsure/macos/BETA-INSTALL.md "$payload/README.md"
+          printf '\nSource used for this build: https://github.com/%s/tree/%s/plugins/obs-camsure/macos\n' \
+            "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> "$payload/README.md"
+          ditto -c -k --keepParent "$payload" "$RUNNER_TEMP/CamSure-Mac-Intel-WiFi.zip"
+
+      - name: Upload the plugin
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/CamSure-Mac-Intel-WiFi.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
