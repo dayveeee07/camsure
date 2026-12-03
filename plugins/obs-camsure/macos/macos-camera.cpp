@@ -738,7 +738,7 @@ private:
   uint64_t nonce = 0;
  };
 
- std::mutex mutex;
+ mutable std::mutex mutex;
  std::string advertised_name;
  PendingFrame latest;
  Time last_presented;

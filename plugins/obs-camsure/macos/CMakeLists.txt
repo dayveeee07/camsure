@@ -72,7 +72,13 @@ if(CAMSURE_MAC_ENABLE_DOCK)
   target_link_libraries(obs-camsure PRIVATE "${obs_frontend_lib}" Qt6::Widgets)
 endif()
 # macOS exports Bonjour's DNSService APIs through the default system library.
-target_link_libraries(obs-camsure PRIVATE "${obs_lib}")
+# Pass libobs directly to the linker. The OBS app contains runtime-only Qt
+# frameworks that must not shadow the SDK frameworks during header lookup.
+if(IS_DIRECTORY "${obs_lib}")
+  get_filename_component(obs_framework_name "${obs_lib}" NAME_WE)
+  set(obs_lib "${obs_lib}/${obs_framework_name}")
+endif()
+target_link_options(obs-camsure PRIVATE "LINKER:${obs_lib}")
 foreach(framework CoreFoundation CoreMedia CoreVideo SystemConfiguration VideoToolbox)
   find_library(camsure_${framework} NAMES ${framework} REQUIRED)
   target_link_libraries(obs-camsure PRIVATE "${camsure_${framework}}")
