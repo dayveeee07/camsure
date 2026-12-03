@@ -117,9 +117,18 @@ std::optional<std::array<uint8_t, lease_message_size>> Slot::reply(
 
 bool Slot::accepts(const uint8_t *data, size_t size, uint32_t peer) const
 {
- return owner && owner->peer == peer && size >= 12 && size <= max_datagram &&
-  data[0] >> 6 == 2 && (data[1] & 127) == 96 &&
-  std::equal(owner->identity.begin() + 32, owner->identity.end(), data + 8);
+ return size >= 12 && size <= max_datagram && data[0] >> 6 == 2 &&
+  (data[1] & 127) == 96 && owns_stream(peer, be32(data + 8));
+}
+
+bool Slot::owns_peer(uint32_t peer) const
+{
+ return owner && owner->peer == peer;
+}
+
+bool Slot::owns_stream(uint32_t peer, uint32_t ssrc) const
+{
+ return owns_peer(peer) && be32(owner->identity.data() + 32) == ssrc;
 }
 
 bool Slot::expire(Time now)
@@ -130,9 +139,27 @@ bool Slot::expire(Time now)
  return true;
 }
 
+std::array<uint8_t, keyframe_request_size> make_keyframe_request(
+ uint32_t ssrc, uint32_t sequence, uint8_t reason)
+{
+ std::array<uint8_t, keyframe_request_size> out{};
+ std::memcpy(out.data(), "CSKF", 4);
+ out[4] = 1;
+ out[5] = reason == 2 ? 2 : 1;
+ const uint32_t safe_seq = sequence ? sequence : 1;
+ for (int i = 0; i < 4; ++i) {
+  out[8 + size_t(i)] = uint8_t(ssrc >> (24 - 8 * i));
+  out[12 + size_t(i)] = uint8_t(safe_seq >> (24 - 8 * i));
+ }
+ return out;
+}
+
 void H264Reassembler::begin(uint32_t value, std::optional<int64_t> pts, Time now)
 {
- if (timestamp && !closed) waiting_for_keyframe = true;
+ if (timestamp && !closed) {
+  waiting_for_keyframe = true;
+  if (last_sequence) keyframe_needed = true;
+ }
  timestamp = value;
  source_pts = pts;
  started = now;
@@ -218,6 +245,7 @@ std::optional<AccessUnit> H264Reassembler::finish()
  closed = true;
  if (damaged || fragment) {
   waiting_for_keyframe = true;
+  if (last_sequence) keyframe_needed = true;
   return {};
  }
  if (!unit_sps.empty()) sps = std::move(unit_sps);
@@ -232,6 +260,7 @@ std::optional<AccessUnit> H264Reassembler::finish()
   const int64_t elapsed = int64_t(ticks) * 1000000 / 90000;
   if (ticks > 0x7fffffff || elapsed > std::numeric_limits<int64_t>::max() - rtp_pts_us) {
    waiting_for_keyframe = true;
+   if (last_sequence) keyframe_needed = true;
    return {};
   }
   rtp_pts_us += elapsed;
@@ -240,6 +269,7 @@ std::optional<AccessUnit> H264Reassembler::finish()
  const auto pts = rtp_pts_us;
  if (last_pts && pts <= *last_pts) {
   waiting_for_keyframe = true;
+  if (last_sequence) keyframe_needed = true;
   return {};
  }
  last_pts = pts;
@@ -247,6 +277,7 @@ std::optional<AccessUnit> H264Reassembler::finish()
  if (keyframe) {
   unit.sps = sps;
   unit.pps = pps;
+  keyframe_needed = false;
  }
  waiting_for_keyframe = false;
  return unit;
@@ -257,6 +288,7 @@ void H264Reassembler::expire(Time now)
  if (timestamp && !closed && now - started >= 100ms) {
   damaged = true;
   waiting_for_keyframe = true;
+  if (last_sequence) keyframe_needed = true;
   bytes.clear();
  }
 }
@@ -268,6 +300,7 @@ std::optional<AccessUnit> H264Reassembler::receive(const uint8_t *data, size_t s
  if (!packet) {
   if (!closed) damaged = true;
   waiting_for_keyframe = true;
+  if (last_sequence) keyframe_needed = true;
   return {};
  }
  const uint16_t distance = last_sequence ? uint16_t(packet->sequence - *last_sequence) : 1;
@@ -275,9 +308,29 @@ std::optional<AccessUnit> H264Reassembler::receive(const uint8_t *data, size_t s
  last_sequence = packet->sequence;
  if (!timestamp || *timestamp != packet->timestamp) begin(packet->timestamp, packet->pts, now);
  if (closed) return {};
- if (distance > 1 || source_pts != packet->pts) damaged = true;
- if (!damaged && !payload(packet->payload, packet->size)) damaged = true;
+ if (distance > 1 || source_pts != packet->pts) {
+  damaged = true;
+  keyframe_needed = true;
+ }
+ if (!damaged && !payload(packet->payload, packet->size)) {
+  damaged = true;
+  keyframe_needed = true;
+ }
  if (!packet->marker) return {};
  return finish();
+}
+
+std::optional<std::array<uint8_t, keyframe_request_size>> H264Reassembler::consume_keyframe_request(
+ uint32_t ssrc, Time now, bool force_decode_error)
+{
+ if (force_decode_error) {
+  waiting_for_keyframe = true;
+  keyframe_needed = true;
+ }
+ if (!keyframe_needed) return {};
+ if (last_keyframe_request && now - *last_keyframe_request < 250ms) return {};
+ last_keyframe_request = now;
+ keyframe_sequence = keyframe_sequence == std::numeric_limits<uint32_t>::max() ? 1 : keyframe_sequence + 1;
+ return make_keyframe_request(ssrc, keyframe_sequence, force_decode_error ? 2 : 1);
 }
 }

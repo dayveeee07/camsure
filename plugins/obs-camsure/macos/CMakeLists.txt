@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.28)
 
 option(CAMSURE_MAC_PROTOCOL_TEST_ONLY "Build the Wi-Fi protocol probe without the macOS SDK" OFF)
+option(CAMSURE_MAC_ENABLE_DOCK "Build the CamSure Qt Dock for macOS OBS" OFF)
 if(NOT CAMSURE_MAC_PROTOCOL_TEST_ONLY)
   set(CMAKE_OSX_ARCHITECTURES "x86_64" CACHE STRING "CamSure Wi-Fi beta architecture")
   set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "CamSure Wi-Fi beta minimum macOS")
@@ -9,7 +10,7 @@ project(CamSureMac LANGUAGES CXX)
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(camsure-mac-wireless-test wireless-video.cpp wireless-video-test.cpp)
+  add_executable(camsure-mac-wireless-test wireless-video.cpp control-v2.cpp wireless-video-test.cpp)
   target_compile_features(camsure-mac-wireless-test PRIVATE cxx_std_17)
   add_test(NAME camsure-mac-wireless COMMAND camsure-mac-wireless-test)
 endif()
@@ -57,10 +58,19 @@ set(simde_license "${CMAKE_CURRENT_BINARY_DIR}/LICENSE-SIMDe")
 configure_file("${simde_headers_SOURCE_DIR}/COPYING" "${simde_license}" COPYONLY)
 set_source_files_properties("${simde_license}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 
-add_library(obs-camsure MODULE macos-camera.cpp wireless-video.cpp "${simde_license}")
+add_library(obs-camsure MODULE macos-camera.cpp wireless-video.cpp control-v2.cpp "${simde_license}")
 target_compile_features(obs-camsure PRIVATE cxx_std_17)
 target_include_directories(obs-camsure SYSTEM PRIVATE
   "${obs_headers_dir}" "${CMAKE_CURRENT_BINARY_DIR}" "${simde_headers_SOURCE_DIR}")
+if(CAMSURE_MAC_ENABLE_DOCK)
+  find_library(obs_frontend_lib NAMES obs-frontend-api obs-frontend-api.dylib libobs-frontend-api.1.dylib
+    PATHS "${obs_frameworks}" NO_DEFAULT_PATH REQUIRED)
+  find_package(Qt6 REQUIRED COMPONENTS Widgets)
+  target_sources(obs-camsure PRIVATE ../src/camera-dock.cpp)
+  target_include_directories(obs-camsure SYSTEM PRIVATE "${CAMSURE_OBS_SOURCE}/frontend/api")
+  target_compile_definitions(obs-camsure PRIVATE CAMSURE_CAMERA_DOCK)
+  target_link_libraries(obs-camsure PRIVATE "${obs_frontend_lib}" Qt6::Widgets)
+endif()
 # macOS exports Bonjour's DNSService APIs through the default system library.
 target_link_libraries(obs-camsure PRIVATE "${obs_lib}")
 foreach(framework CoreFoundation CoreMedia CoreVideo SystemConfiguration VideoToolbox)

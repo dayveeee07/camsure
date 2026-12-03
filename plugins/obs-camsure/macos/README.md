@@ -2,9 +2,10 @@
 
 This is the CamSure OBS source for Intel macOS Ventura 13 and later. First
 acceptance targets are one Android camera at 720p/30 and 1080p/30 on Wi-Fi.
-Use the existing
-Android build with Automatic Wireless camera slots. The Mac build handles video
-and discovery. Microphone audio, camera controls and USB are outside this build.
+Use the Android build with Automatic Wireless camera slots. The current
+Android build also enables keyframe requests after packet loss, tally, identify,
+phone health, and capability-gated controls in the optional CamSure dock.
+The macOS source receives video over Wi-Fi.
 
 ## Build and install on the Mac
 
@@ -29,6 +30,10 @@ and discovery. Microphone audio, camera controls and USB are outside this build.
    `-DCAMSURE_OBS_SOURCE=/path/to/obs-studio` to use a matching source checkout.
    The resulting `obs-camsure.plugin` is signed locally for development and
    installed for the current user.
+
+   The GitHub build enables the dock. To enable it in a local build, configure
+   with `-DCAMSURE_MAC_ENABLE_DOCK=ON` and point `CMAKE_PREFIX_PATH` at the Qt
+   SDK matching the installed OBS release.
 
 ## Test with a phone
 

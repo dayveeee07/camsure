@@ -30,6 +30,17 @@ jobs:
           hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/obs-volume" "$image"
           test -d "$RUNNER_TEMP/obs-volume/OBS.app"
 
+      - name: Get the matching OBS Qt SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/obs-qt.tar.xz"
+          curl --fail --location --retry 3 --output "$archive" \
+            "https://github.com/obsproject/obs-deps/releases/download/2026-10-23/macos-deps-qt6-2026-10-23-universal.tar.xz"
+          echo "b216560cea8497207f9fc350c713716fb84aec6b973bb0ff8ac6add7734abad5  $archive" | shasum -a 256 -c
+          mkdir -p "$RUNNER_TEMP/obs-qt"
+          tar -xf "$archive" -C "$RUNNER_TEMP/obs-qt"
+
       - name: Build and verify the Ventura plugin
         shell: bash
         run: |
@@ -37,6 +48,7 @@ jobs:
           build="$RUNNER_TEMP/camsure-build"
           cmake -S plugins/obs-camsure/macos -B "$build" -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCAMSURE_MAC_ENABLE_DOCK=ON "-DCMAKE_PREFIX_PATH=$RUNNER_TEMP/obs-qt" \
             "-DCAMSURE_OBS_APP=$RUNNER_TEMP/obs-volume/OBS.app"
           cmake --build "$build" --parallel
           ctest --test-dir "$build" --output-on-failure
@@ -47,11 +59,22 @@ jobs:
           xcrun lipo "$binary" -verify_arch x86_64
           xcrun vtool -show-build "$binary" | tee "$build/deployment.txt"
           grep -E 'minos[[:space:]]+13\.0(\.0)?[[:space:]]*$' "$build/deployment.txt"
+          otool -L "$binary" | tee "$build/libraries.txt"
+          grep -q 'QtWidgets.framework' "$build/libraries.txt"
+          grep -q 'obs-frontend-api' "$build/libraries.txt"
+          frameworks="$RUNNER_TEMP/obs-volume/OBS.app/Contents/Frameworks"
+          while IFS= read -r library; do
+            case "$library" in
+              @rpath/*) test -e "$frameworks/${library#@rpath/}" ;;
+              /usr/lib/*|/System/Library/*) ;;
+              *) echo "Unexpected plugin dependency: $library"; exit 1 ;;
+            esac
+          done < <(awk 'NR > 1 { print $1 }' "$build/libraries.txt")
           codesign --verify --strict --verbose=2 "$bundle"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist" | grep -Fx obs-camsure
           cp plugins/obs-camsure/LICENSE "$payload/LICENSE"
           cp plugins/obs-camsure/macos/BETA-INSTALL.md "$payload/README.md"
-          printf '\nSource used for this build: https://github.com/%s/tree/%s/plugins/obs-camsure/macos\n' \
+          printf '\nSource used for this build: https://github.com/%s/tree/%s/plugins/obs-camsure\n' \
             "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> "$payload/README.md"
           ditto -c -k --keepParent "$payload" "$RUNNER_TEMP/CamSure-Mac-Intel-WiFi.zip"
 

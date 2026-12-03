@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "wireless-video.hpp"
+#include "control-v2.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -54,6 +55,9 @@ void leases()
  expect(status(1, peer, now) == 0, "New slot is not available");
  expect(status(2, peer, now) == 1 && slot.generation() == 1, "First claim");
  expect(status(2, second_peer, now) == 2, "Second phone stole the slot");
+ expect(slot.owns_peer(peer) && !slot.owns_peer(second_peer) &&
+        slot.owns_stream(peer, 0x12345678) && !slot.owns_stream(peer, 0x12345679),
+        "Control identity is bound to the current lease before the first media packet");
  const auto media = rtp(1, 1234, true, {0x65, 1});
  expect(slot.accepts(media.data(), media.size(), peer) && !slot.accepts(media.data(), media.size(), second_peer),
         "Media must belong to the leased peer");
@@ -64,6 +68,7 @@ void leases()
  expect(status(5, peer, now + 3s, true) == 5, "Trusted live video confirmation");
  expect(!slot.expire(now + 7999ms) && slot.expire(now + 8s), "Lease expiration");
  expect(!slot.accepts(media.data(), media.size(), peer), "Expired owner can still send");
+ expect(!slot.owns_peer(peer), "Expired owner can still open control connection");
  expect(status(2, second_peer, now + 8s) == 1 && slot.generation() == 3, "Reclaim after expiration");
  expect(status(4, second_peer, now + 9s) == 0 && !slot.reserved(), "Explicit release");
 }
@@ -99,6 +104,97 @@ void reassembly()
  expect(!feed(rtp(9, 19700, true, {0x78, 0, 99, 0x65, 7})), "Truncated STAP-A was accepted");
  expect(feed(rtp(10, 22700, true, {0x65, 7})).has_value(), "Valid IDR did not recover after malformed packets");
 }
+
+void keyframe_feedback()
+{
+ const auto kf = make_keyframe_request(0x1234ABCDu, 7u, 2);
+ expect(std::memcmp(kf.data(), "CSKF", 4) == 0 && kf[4] == 1 && kf[5] == 2, "CSKF header");
+ expect(kf[8] == 0x12 && kf[9] == 0x34 && kf[10] == 0xAB && kf[11] == 0xCD, "CSKF SSRC");
+ expect(kf[12] == 0 && kf[13] == 0 && kf[14] == 0 && kf[15] == 7, "CSKF sequence");
+ expect(std::all_of(kf.begin() + 16, kf.end(), [](uint8_t b) { return b == 0; }), "CSKF reserved tail");
+
+ H264Reassembler receiver;
+ const auto t0 = Time{};
+ const auto sps = rtp(1, 0, false, {0x67, 1, 2}, 100000);
+ const auto pps = rtp(2, 0, false, {0x68, 3}, 100000);
+ const auto idr = rtp(3, 0, true, {0x65, 4}, 100000);
+ expect(!receiver.receive(sps.data(), sps.size(), t0), "SPS");
+ expect(!receiver.receive(pps.data(), pps.size(), t0), "PPS");
+ expect(receiver.receive(idr.data(), idr.size(), t0).has_value(), "Initial IDR");
+ expect(!receiver.consume_keyframe_request(99u, t0).has_value(), "No CSKF before packet loss");
+
+ auto delta_gap = rtp(5, 3000, true, {0x41, 7}, 133333);
+ expect(!receiver.receive(delta_gap.data(), delta_gap.size(), t0).has_value(), "Gap dropped");
+ const auto req1 = receiver.consume_keyframe_request(99u, t0);
+ expect(req1.has_value() && (*req1)[5] == 1 && (*req1)[15] == 1, "CSKF triggered on gap");
+
+ auto delta_gap2 = rtp(7, 6000, true, {0x41, 7}, 166667);
+ expect(!receiver.receive(delta_gap2.data(), delta_gap2.size(), t0 + 100ms).has_value(), "Gap 2 dropped");
+ expect(!receiver.consume_keyframe_request(99u, t0 + 100ms).has_value(), "CSKF cooldown suppressed");
+ const auto req2 = receiver.consume_keyframe_request(99u, t0 + 300ms);
+ expect(req2.has_value() && (*req2)[15] == 2, "CSKF emitted after 250ms cooldown");
+
+ auto idr_recover = rtp(8, 9000, true, {0x65, 5}, 200000);
+ expect(receiver.receive(idr_recover.data(), idr_recover.size(), t0 + 400ms).has_value(), "IDR recovery");
+ expect(!receiver.consume_keyframe_request(99u, t0 + 1s).has_value(), "CSKF cleared after IDR");
+
+ const auto req3 = receiver.consume_keyframe_request(99u, t0 + 1s, true);
+ expect(req3.has_value() && (*req3)[5] == 2 && (*req3)[15] == 3, "CSKF reason 2 on forced decode error");
+}
+
+void control_v2()
+{
+ using namespace camsure::control;
+ expect(sanitize_value("Pulpit=\r\n Cam\t", 32) == "Pulpit Cam", "Sanitize CSC2 value");
+ const auto hello = encode_frame(type_hello, 0x12345678u, {
+  {"nonce", "999"},
+  {"bat", "82"},
+  {"chg", "1"},
+  {"temp", "34.2"},
+  {"therm", "1"},
+  {"fps", "30.0"},
+  {"lens", "24 mm"}
+ });
+ FrameV2 parsed;
+ const auto consumed = try_parse_frame(hello.data(), hello.size(), parsed);
+ expect(consumed && *consumed == hello.size() && parsed.type == type_hello && parsed.ssrc == 0x12345678u, "Parse CSC2 hello");
+
+ ControlSession session;
+ expect(session.on_phone_frame(parsed) && session.active(), "ControlSession hello accepted");
+ const auto summary = session.health().format_summary();
+ expect(summary.find("Battery 82% (Charging)") != std::string::npos && summary.find("30.0 fps") != std::string::npos,
+  "ControlSession health summary");
+
+ const auto poll = session.make_poll(2, 4u, "Pulpit");
+ FrameV2 poll_parsed;
+ expect(try_parse_frame(poll.data(), poll.size(), poll_parsed) && poll_parsed.type == type_poll &&
+  poll_parsed.fields["tally"] == "2" && poll_parsed.fields["idseq"] == "4" && poll_parsed.fields["idname"] == "Pulpit",
+  "ControlSession poll encoding");
+
+ const auto status = encode_frame(type_status, 0x12345678u, {
+  {"nonce", "999"},
+  {"zmin", "0.5"}, {"zmax", "8.0"}, {"zreq", "1.5"}, {"zsub", "1.5"}, {"zst", "0"},
+  {"caf", "1"}, {"cevmin", "-12"}, {"cevmax", "12"}, {"cevstep", "0.25"},
+  {"cwbm", "auto,incandescent,manual"}, {"wbm", "incandescent"}, {"dim", "1"},
+  {"clens", "0:|24 mm;2:|13 mm"}, {"clkey", "0:"}
+ });
+ expect(try_parse_frame(status.data(), status.size(), parsed) && session.on_phone_frame(parsed), "ControlSession status accepted");
+ expect(session.capabilities().af && session.capabilities().ev_max == 12 &&
+  session.capabilities().wb_modes.size() == 3 && session.capabilities().lenses.size() == 2 &&
+  session.controls().wb_mode == "incandescent" && session.controls().screen_saver == 1 &&
+  session.zoom().available() && session.zoom().requested == 1.5f,
+  "ControlSession capabilities and state parsed");
+
+ const auto cmd = session.make_command(2, 4u, "Pulpit", 11u, "wb_mode", "daylight");
+ FrameV2 cmd_parsed;
+ expect(try_parse_frame(cmd.data(), cmd.size(), cmd_parsed) && cmd_parsed.type == type_command &&
+  cmd_parsed.fields["req"] == "11" && cmd_parsed.fields["cmd"] == "wb_mode" && cmd_parsed.fields["val"] == "daylight",
+  "ControlSession remote command encoding");
+
+ auto bad = hello;
+ bad[0] = 'X';
+ expect(!try_parse_frame(bad.data(), bad.size(), parsed).has_value(), "Bad CSC2 magic rejected");
+}
 }
 
 int main()
@@ -106,7 +202,9 @@ int main()
  try {
   leases();
   reassembly();
-  std::cout << "CamSure wireless lease and H.264 reassembly passed\n";
+  keyframe_feedback();
+  control_v2();
+  std::cout << "CamSure wireless lease, H.264 reassembly, CSKF feedback, and CSC2 control passed\n";
  } catch (const std::exception &error) {
   std::cerr << error.what() << '\n';
   return 1;

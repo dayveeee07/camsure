@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "wireless-video.hpp"
+#include "control-v2.hpp"
+#ifdef CAMSURE_CAMERA_DOCK
+#include "../src/camera-dock.hpp"
+#endif
 
 #include <obs-module.h>
 #include <util/platform.h>
@@ -10,6 +14,8 @@
 #include <VideoToolbox/VideoToolbox.h>
 #include <arpa/inet.h>
 #include <dns_sd.h>
+#include <fcntl.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -17,14 +23,18 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 OBS_DECLARE_MODULE()
 
@@ -249,6 +259,82 @@ public:
   advertised_name = std::move(name);
  }
 
+ void set_tally(int tally)
+ {
+  const int clamped = std::clamp(tally, 0, 2);
+  target_tally.store(clamped);
+ }
+
+ void trigger_identify(std::string name)
+ {
+  std::lock_guard<std::mutex> lock(mutex);
+  if (identify_seq < std::numeric_limits<uint32_t>::max()) ++identify_seq;
+  identify_name = camsure::control::sanitize_value(name, 48);
+ }
+
+ std::string health_summary() const
+ {
+  std::lock_guard<std::mutex> lock(mutex);
+  return current_health.format_summary();
+ }
+
+ bool send_zoom(double value, uint32_t expected_ssrc, uint64_t expected_nonce)
+ {
+  std::lock_guard<std::mutex> lock(mutex);
+  if (!control_active || expected_ssrc == 0 || expected_nonce == 0 ||
+      current_zoom.ssrc != expected_ssrc || current_zoom.nonce != expected_nonce ||
+      !current_zoom.available()) {
+   return false;
+  }
+  const float clamped = float(std::clamp(value, double(current_zoom.minimum), double(current_zoom.maximum)));
+  for (auto &item : pending_cmds) {
+   if (item.zoom_req.has_value() && item.ssrc == expected_ssrc && item.nonce == expected_nonce) {
+    item.zoom_req = clamped;
+    return true;
+   }
+  }
+  if (pending_cmds.size() >= 16) return false;
+  pending_cmds.push_back(PendingCmd{"", "", clamped, expected_ssrc, expected_nonce});
+  return true;
+ }
+
+ bool send_command(const std::string &cmd, const std::string &val, uint32_t expected_ssrc, uint64_t expected_nonce)
+ {
+  const std::string clean_cmd = camsure::control::sanitize_value(cmd, 32);
+  if (clean_cmd.empty()) return false;
+  const std::string clean_val = camsure::control::sanitize_value(val, 64);
+  std::lock_guard<std::mutex> lock(mutex);
+  if (!control_active || expected_ssrc == 0 || expected_nonce == 0 ||
+      current_zoom.ssrc != expected_ssrc || current_zoom.nonce != expected_nonce) {
+   return false;
+  }
+  const bool coalesce = clean_cmd == "focus_dist" || clean_cmd == "wb_kelvin" ||
+   clean_cmd == "ev" || clean_cmd == "iso" || clean_cmd == "shutter_ns";
+  if (coalesce) {
+   for (auto &item : pending_cmds) {
+    if (!item.zoom_req.has_value() && item.cmd == clean_cmd &&
+        item.ssrc == expected_ssrc && item.nonce == expected_nonce) {
+     item.val = clean_val;
+     return true;
+    }
+   }
+  }
+  if (pending_cmds.size() >= 16) return false;
+  pending_cmds.push_back(PendingCmd{clean_cmd, clean_val, std::nullopt, expected_ssrc, expected_nonce});
+  return true;
+ }
+
+ void dock_snapshot(camsure::PhoneTelemetry &telemetry, camsure::ZoomState &zoom,
+  camsure::RemoteCapabilities &caps, camsure::RemoteControlState &controls) const
+ {
+  std::lock_guard<std::mutex> lock(mutex);
+  telemetry = current_health.to_telemetry();
+  telemetry.kf_requests = current_kf_requests;
+  zoom = current_zoom;
+  caps = current_caps;
+  controls = current_controls;
+ }
+
  void present(obs_source_t *source)
  {
   PendingFrame pending;
@@ -327,12 +413,72 @@ private:
    throw std::runtime_error("Could not read the Wi-Fi receiver port");
   const auto port = ntohs(address.sin_port);
 
+  Socket tcp_listen{socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)};
+  if (tcp_listen.fd >= 0) {
+   const int yes = 1;
+   setsockopt(tcp_listen.fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+   fcntl(tcp_listen.fd, F_SETFL, O_NONBLOCK);
+   sockaddr_in tcp_addr{};
+   tcp_addr.sin_family = AF_INET;
+   tcp_addr.sin_len = sizeof(tcp_addr);
+   tcp_addr.sin_port = htons(port);
+   if (bind(tcp_listen.fd, reinterpret_cast<sockaddr *>(&tcp_addr), sizeof(tcp_addr)) != 0 ||
+       listen(tcp_listen.fd, 1) != 0) {
+    blog(LOG_WARNING, "[CamSure] Mac Wi-Fi control TCP bind failed on port %u; video remains active", unsigned(port));
+    close(tcp_listen.fd);
+    tcp_listen.fd = -1;
+   }
+  }
+  Socket tcp_client;
+  sockaddr_in tcp_peer{};
+  std::vector<uint8_t> tcp_rx, tcp_tx;
+  size_t tcp_tx_offset = 0;
+  camsure::control::ControlSession control_session;
+  bool awaiting_control_reply = false;
+  auto last_control_tx = Clock::now();
+  int sent_tally = 0;
+  uint32_t sent_identify = 0;
+  uint32_t control_req_seq = 0;
+  auto close_tcp_client = [&]() {
+   if (tcp_client.fd >= 0) {
+    close(tcp_client.fd);
+    tcp_client.fd = -1;
+   }
+   tcp_rx.clear();
+   tcp_tx.clear();
+   tcp_tx_offset = 0;
+   control_session.reset();
+   awaiting_control_reply = false;
+   {
+    std::lock_guard<std::mutex> lock(mutex);
+    control_active = false;
+    current_health = {};
+    current_zoom = {};
+    current_caps = {};
+    current_controls = {};
+    pending_cmds.clear();
+   }
+  };
+
   Advertisement discovery(id);
   std::string published_name;
   H264Reassembler reassembler;
   Decoder decoder;
   auto last_report = Clock::now();
-  uint64_t lease = 0, packet_count = 0, decoded_count = 0, decode_failures = 0;
+  uint64_t lease = 0, packet_count = 0, decoded_count = 0, decode_failures = 0, keyframe_requests = 0;
+  sockaddr_in media_peer{};
+  bool has_media_peer = false;
+  uint32_t media_ssrc = 0;
+  auto maybe_request_keyframe = [&](Time now, bool force_decode_error) {
+   if (!has_media_peer) return;
+   if (const auto request = reassembler.consume_keyframe_request(media_ssrc, now, force_decode_error)) {
+    sendto(media.fd, request->data(), request->size(), MSG_DONTWAIT,
+     reinterpret_cast<const sockaddr *>(&media_peer), sizeof(media_peer));
+    ++keyframe_requests;
+    std::lock_guard<std::mutex> lock(mutex);
+    current_kf_requests = keyframe_requests;
+   }
+  };
   uint64_t obs_origin = 0;
   int64_t pts_origin = 0;
   bool waiting = true;
@@ -347,9 +493,20 @@ private:
     discovery.publish(port, name);
     published_name = std::move(name);
    }
-   pollfd descriptors[]{{media.fd, POLLIN, 0}, {DNSServiceRefSockFD(discovery.ref), POLLIN, 0}};
+   std::vector<pollfd> descriptors{
+    {media.fd, POLLIN, 0},
+    {DNSServiceRefSockFD(discovery.ref), POLLIN, 0}
+   };
    if (descriptors[1].fd < 0) throw std::runtime_error("Could not open Bonjour socket");
-   if (poll(descriptors, 2, 20) < 0) {
+   const size_t tcp_listen_idx = tcp_listen.fd >= 0 ? descriptors.size() : size_t(-1);
+   if (tcp_listen.fd >= 0) descriptors.push_back({tcp_listen.fd, POLLIN, 0});
+   const size_t tcp_client_idx = tcp_client.fd >= 0 ? descriptors.size() : size_t(-1);
+   if (tcp_client.fd >= 0) {
+    short events = POLLIN;
+    if (tcp_tx_offset < tcp_tx.size()) events |= POLLOUT;
+    descriptors.push_back({tcp_client.fd, events, 0});
+   }
+   if (poll(descriptors.data(), nfds_t(descriptors.size()), 20) < 0) {
     if (errno == EINTR) continue;
     throw std::runtime_error("Wi-Fi receiver poll failed");
    }
@@ -382,6 +539,9 @@ private:
       if (response)
        sendto(media.fd, response->data(), response->size(), MSG_DONTWAIT, reinterpret_cast<sockaddr *>(&peer), peer_size);
      } else if (slot.accepts(data, length, peer.sin_addr.s_addr)) {
+      media_peer = peer;
+      has_media_peer = true;
+      media_ssrc = (uint32_t(data[8]) << 24) | (uint32_t(data[9]) << 16) | (uint32_t(data[10]) << 8) | data[11];
       ++packet_count;
       auto unit = reassembler.receive(data, length, now);
       if (unit && (!waiting || unit->keyframe)) {
@@ -414,6 +574,7 @@ private:
          blog(LOG_WARNING, "[CamSure] Mac Wi-Fi decode recovery: %s", error.what());
         decoder.reset();
         waiting = true;
+        maybe_request_keyframe(now, true);
        }
       }
      }
@@ -422,10 +583,128 @@ private:
    if (lease != slot.generation()) {
     lease = slot.generation();
     live = false;
+    has_media_peer = false;
+    media_ssrc = 0;
+    close_tcp_client();
     reassembler = {};
     decoder.reset();
     waiting = true;
     flush(lease);
+   }
+   maybe_request_keyframe(now, false);
+
+   if (tcp_client_idx != size_t(-1) && tcp_client.fd >= 0) {
+    const short rev = descriptors[tcp_client_idx].revents;
+    if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
+     close_tcp_client();
+    } else {
+     if ((rev & POLLOUT) && tcp_tx_offset < tcp_tx.size()) {
+      const auto sent = send(tcp_client.fd, tcp_tx.data() + tcp_tx_offset, tcp_tx.size() - tcp_tx_offset, MSG_DONTWAIT);
+      if (sent > 0) {
+       tcp_tx_offset += size_t(sent);
+       if (tcp_tx_offset >= tcp_tx.size()) { tcp_tx.clear(); tcp_tx_offset = 0; }
+      } else if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+       close_tcp_client();
+      }
+     }
+     if (tcp_client.fd >= 0 && (rev & POLLIN)) {
+      uint8_t buf[2048];
+      const auto n = recv(tcp_client.fd, buf, sizeof(buf), MSG_DONTWAIT);
+      if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+       close_tcp_client();
+      } else if (n > 0) {
+       if (tcp_rx.size() + size_t(n) > 4096) close_tcp_client();
+       else tcp_rx.insert(tcp_rx.end(), buf, buf + n);
+      }
+      while (tcp_client.fd >= 0 && !tcp_rx.empty()) {
+       camsure::control::FrameV2 frame;
+       const auto consumed = camsure::control::try_parse_frame(tcp_rx.data(), tcp_rx.size(), frame);
+       if (!consumed) { close_tcp_client(); break; }
+       if (*consumed == 0) break;
+       tcp_rx.erase(tcp_rx.begin(), tcp_rx.begin() + ptrdiff_t(*consumed));
+       if (!slot.owns_stream(tcp_peer.sin_addr.s_addr, frame.ssrc) || !control_session.on_phone_frame(frame)) {
+        close_tcp_client();
+        break;
+       }
+       awaiting_control_reply = false;
+       {
+        std::lock_guard<std::mutex> lock(mutex);
+        control_active = control_session.active();
+        current_health = control_session.health();
+        current_zoom = control_session.zoom();
+        current_caps = control_session.capabilities();
+        current_controls = control_session.controls();
+       }
+       if (frame.type == camsure::control::type_hello) {
+        const int t = target_tally.load();
+        uint32_t id_seq = 0;
+        std::string id_name;
+        {
+         std::lock_guard<std::mutex> lock(mutex);
+         id_seq = identify_seq;
+         id_name = identify_name;
+        }
+        tcp_tx = control_session.make_poll(t, id_seq, id_name);
+        tcp_tx_offset = 0;
+        awaiting_control_reply = true;
+        last_control_tx = now;
+        sent_tally = t;
+        sent_identify = id_seq;
+       }
+      }
+     }
+     if (tcp_client.fd >= 0 && control_session.active() && !awaiting_control_reply && tcp_tx.empty()) {
+      const int t = target_tally.load();
+      uint32_t id_seq = 0;
+      std::string id_name;
+      std::optional<PendingCmd> next_cmd;
+      {
+       std::lock_guard<std::mutex> lock(mutex);
+       id_seq = identify_seq;
+       id_name = identify_name;
+       while (!pending_cmds.empty()) {
+        auto candidate = std::move(pending_cmds.front());
+        pending_cmds.erase(pending_cmds.begin());
+        if (candidate.ssrc == control_session.ssrc() && candidate.nonce == control_session.nonce()) {
+         next_cmd = std::move(candidate);
+         break;
+        }
+       }
+      }
+      if (next_cmd) {
+       ++control_req_seq;
+       tcp_tx = control_session.make_command(t, id_seq, id_name, control_req_seq,
+        next_cmd->cmd, next_cmd->val, next_cmd->zoom_req);
+       tcp_tx_offset = 0;
+       awaiting_control_reply = true;
+       last_control_tx = now;
+       sent_tally = t;
+       sent_identify = id_seq;
+      } else if (t != sent_tally || id_seq != sent_identify || now - last_control_tx >= 100ms) {
+       tcp_tx = control_session.make_poll(t, id_seq, id_name);
+       tcp_tx_offset = 0;
+       awaiting_control_reply = true;
+       last_control_tx = now;
+       sent_tally = t;
+       sent_identify = id_seq;
+      }
+     }
+    }
+   }
+
+   if (tcp_listen_idx != size_t(-1) && (descriptors[tcp_listen_idx].revents & POLLIN)) {
+    sockaddr_in peer{};
+    socklen_t peer_size = sizeof(peer);
+    Socket accepted{accept(tcp_listen.fd, reinterpret_cast<sockaddr *>(&peer), &peer_size)};
+    const int yes = 1;
+    if (accepted.fd >= 0 && slot.owns_peer(peer.sin_addr.s_addr) &&
+        fcntl(accepted.fd, F_SETFL, O_NONBLOCK) == 0 &&
+        setsockopt(accepted.fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes)) == 0) {
+     close_tcp_client();
+     setsockopt(accepted.fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));
+     tcp_client.fd = std::exchange(accepted.fd, -1);
+     tcp_peer = peer;
+    }
    }
    if (presented != Time{} && now - presented >= 2s) {
     std::lock_guard<std::mutex> lock(mutex);
@@ -442,31 +721,72 @@ private:
      std::lock_guard<std::mutex> lock(mutex);
      submitted = presented_frames;
     }
-    blog(LOG_INFO, "[CamSure] Mac Wi-Fi slot=%s port=%u packets=%llu decoded=%llu submitted=%llu decode-errors=%llu",
+    blog(LOG_INFO, "[CamSure] Mac Wi-Fi slot=%s port=%u packets=%llu decoded=%llu submitted=%llu decode-errors=%llu kf-req=%llu",
      id.c_str(), unsigned(port), static_cast<unsigned long long>(packet_count), static_cast<unsigned long long>(decoded_count),
-     static_cast<unsigned long long>(submitted), static_cast<unsigned long long>(decode_failures));
+     static_cast<unsigned long long>(submitted), static_cast<unsigned long long>(decode_failures),
+     static_cast<unsigned long long>(keyframe_requests));
     last_report = now;
    }
   }
  }
 
+ struct PendingCmd {
+  std::string cmd;
+  std::string val;
+  std::optional<float> zoom_req;
+  uint32_t ssrc = 0;
+  uint64_t nonce = 0;
+ };
+
  std::mutex mutex;
  std::string advertised_name;
  PendingFrame latest;
  Time last_presented;
- uint64_t generation = 0, presented_frames = 0;
+ uint64_t generation = 0, presented_frames = 0, current_kf_requests = 0;
  bool clear_output = false;
+ std::atomic<int> target_tally{0};
+ uint32_t identify_seq = 0;
+ std::string identify_name;
+ bool control_active = false;
+ camsure::control::PhoneHealth current_health;
+ camsure::ZoomState current_zoom;
+ camsure::RemoteCapabilities current_caps;
+ camsure::RemoteControlState current_controls;
+ std::vector<PendingCmd> pending_cmds;
  std::atomic<Status> current{Status::starting};
  std::atomic<bool> stop{false};
  std::thread worker;
 };
 
+struct Source;
+#ifdef CAMSURE_CAMERA_DOCK
+std::mutex sources_mutex;
+std::unordered_map<obs_source_t *, Source *> live_sources;
+#endif
+
 struct Source {
- explicit Source(obs_source_t *source) : obs(source) {}
+ explicit Source(obs_source_t *source) : obs(source)
+ {
+#ifdef CAMSURE_CAMERA_DOCK
+  std::lock_guard<std::mutex> lock(sources_mutex);
+  live_sources[obs] = this;
+#endif
+ }
+ ~Source()
+ {
+#ifdef CAMSURE_CAMERA_DOCK
+  {
+   std::lock_guard<std::mutex> lock(sources_mutex);
+   live_sources.erase(obs);
+  }
+#endif
+ }
  obs_source_t *obs;
  std::atomic<bool> enabled{true}, start_requested{true};
  std::atomic<Status> status{Status::starting};
- std::unique_ptr<Receiver> receiver;
+ // UI callbacks keep a receiver alive while the video tick can stop or replace it.
+ std::shared_ptr<Receiver> receiver;
+ std::shared_ptr<Receiver> current_receiver() const { return std::atomic_load(&receiver); }
  std::string name;
 };
 
@@ -488,14 +808,15 @@ void tick(void *data, float) noexcept
  auto &source = *static_cast<Source *>(data);
  auto status = source.status.load();
  try {
+  auto receiver = source.current_receiver();
   if (!source.enabled.load()) {
-   if (source.receiver) {
-    source.receiver.reset();
+   if (receiver) {
+    std::atomic_store(&source.receiver, std::shared_ptr<Receiver>{});
     obs_source_output_video(source.obs, nullptr);
    }
    status = Status::stopped;
   } else {
-   if (source.start_requested.exchange(false) && (!source.receiver || source.receiver->status() == Status::failed)) {
+   if (source.start_requested.exchange(false) && (!receiver || receiver->status() == Status::failed)) {
     const char *uuid = obs_source_get_uuid(source.obs);
     std::string id = uuid ? uuid : "";
     id.erase(std::remove(id.begin(), id.end(), '-'), id.end());
@@ -503,16 +824,19 @@ void tick(void *data, float) noexcept
      return c >= 'A' && c <= 'F' ? char(c - 'A' + 'a') : c;
     });
     source.name = source_name(source.obs);
-    source.receiver = std::make_unique<Receiver>(std::move(id), source.name);
+    receiver = std::make_shared<Receiver>(std::move(id), source.name);
+    std::atomic_store(&source.receiver, receiver);
    }
-   if (source.receiver) {
+   if (receiver) {
     auto name = source_name(source.obs);
     if (name != source.name) {
      source.name = std::move(name);
-     source.receiver->rename(source.name);
+     receiver->rename(source.name);
     }
-    source.receiver->present(source.obs);
-    status = source.receiver->status();
+    const int tally = obs_source_active(source.obs) ? 2 : obs_source_showing(source.obs) ? 1 : 0;
+    receiver->set_tally(tally);
+    receiver->present(source.obs);
+    status = receiver->status();
    }
   }
  } catch (const std::exception &error) {
@@ -528,6 +852,16 @@ obs_properties_t *properties(void *data)
  auto *props = obs_properties_create();
  const auto status = source ? source->status.load() : Status::starting;
  obs_properties_add_text(props, "status", label(status), OBS_TEXT_INFO);
+ const auto receiver = source ? source->current_receiver() : nullptr;
+ const std::string health = receiver ? receiver->health_summary() : "Phone health: stopped";
+ obs_properties_add_text(props, "health", health.c_str(), OBS_TEXT_INFO);
+ auto *identify = obs_properties_add_button2(props, "identify", "Identify camera",
+  [](obs_properties_t *, obs_property_t *, void *context) {
+   auto &source = *static_cast<Source *>(context);
+   if (const auto receiver = source.current_receiver()) receiver->trigger_identify(source_name(source.obs));
+   return false;
+  }, source);
+ obs_property_set_enabled(identify, receiver && status == Status::live);
  auto *start = obs_properties_add_button2(props, "start", "Start receiver",
   [](obs_properties_t *, obs_property_t *, void *context) {
    auto &source = *static_cast<Source *>(context);
@@ -544,7 +878,66 @@ obs_properties_t *properties(void *data)
  obs_property_set_enabled(stop, source && status != Status::stopped && status != Status::failed);
  return props;
 }
+
+#ifdef CAMSURE_CAMERA_DOCK
+Source *find_source_locked(obs_source_t *source)
+{
+ if (!source) return nullptr;
+ const auto it = live_sources.find(source);
+ return it == live_sources.end() ? nullptr : it->second;
 }
+#endif
+}
+
+#ifdef CAMSURE_CAMERA_DOCK
+namespace camsure {
+CameraDockStatus camera_dock_status(obs_source_t *source)
+{
+ CameraDockStatus out;
+ std::lock_guard<std::mutex> lock(sources_mutex);
+ Source *s = find_source_locked(source);
+ if (!s) return out;
+ const auto st = s->status.load();
+ out.connection = label(st);
+ out.microphone = "Audio: macOS wireless (video only)";
+ out.tally = obs_source_active(source) ? TallyState::Program
+  : obs_source_showing(source) ? TallyState::Preview
+  : TallyState::Idle;
+ if (const auto receiver = s->current_receiver()) {
+  receiver->dock_snapshot(out.telemetry, out.zoom, out.capabilities, out.controls);
+  out.zoom_value = out.zoom.available() ? double(out.zoom.requested) : 1.0;
+ }
+ return out;
+}
+
+bool camera_dock_zoom(obs_source_t *source, double value, const ZoomState &expected)
+{
+ std::lock_guard<std::mutex> lock(sources_mutex);
+ Source *s = find_source_locked(source);
+ const auto receiver = s ? s->current_receiver() : nullptr;
+ return receiver && receiver->send_zoom(value, expected.ssrc, expected.nonce);
+}
+
+bool camera_dock_identify(obs_source_t *source)
+{
+ std::lock_guard<std::mutex> lock(sources_mutex);
+ Source *s = find_source_locked(source);
+ const auto receiver = s ? s->current_receiver() : nullptr;
+ if (!receiver || s->status.load() != Status::live) return false;
+ receiver->trigger_identify(source_name(s->obs));
+ return true;
+}
+
+bool camera_dock_command(obs_source_t *source, const std::string &cmd, const std::string &value,
+ uint32_t expected_ssrc, uint64_t expected_nonce)
+{
+ std::lock_guard<std::mutex> lock(sources_mutex);
+ Source *s = find_source_locked(source);
+ const auto receiver = s ? s->current_receiver() : nullptr;
+ return receiver && receiver->send_command(cmd, value, expected_ssrc, expected_nonce);
+}
+}
+#endif
 
 bool obs_module_load(void)
 {
@@ -562,6 +955,16 @@ bool obs_module_load(void)
  info.video_tick = tick;
  info.icon_type = OBS_ICON_TYPE_CAMERA;
  obs_register_source(&info);
+#ifdef CAMSURE_CAMERA_DOCK
+ camsure::register_camera_dock();
+#endif
  blog(LOG_INFO, "[CamSure] macOS Wi-Fi plugin loaded");
  return true;
+}
+
+void obs_module_unload(void)
+{
+#ifdef CAMSURE_CAMERA_DOCK
+ camsure::unregister_camera_dock();
+#endif
 }
