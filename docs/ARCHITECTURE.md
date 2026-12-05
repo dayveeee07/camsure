@@ -1,5 +1,18 @@
 # ARCHITECTURE.md
 
+## Intel Mac Wi-Fi microphone
+
+The Mac source receives CSAP v1 mono PCM on the camera's existing UDP port.
+Admission follows the current camera lease's IP and SSRC. The OBS setting
+starts off and can be changed during video. Toggling discards buffered audio
+and preserves the video clock, receiver, and decoder.
+
+Each source holds up to ten 10 ms blocks, has a 30 ms reorder deadline and
+drops blocks older than 100 ms. The audio timeline uses the video PTS anchor,
+the shared PCM rate converter, and bounded silence for short gaps. A new lease
+or a video clock rebase clears the audio timeline. OBS exposes the source's
+native mixer channel.
+
 ## Contextual top-right utilities — 2026-10-07
 
 Settings and tools dots return to safe top-right in both orientations. They become

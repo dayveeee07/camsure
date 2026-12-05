@@ -5,7 +5,9 @@ acceptance targets are one Android camera at 720p/30 and 1080p/30 on Wi-Fi.
 Use the Android build with Automatic Wireless camera slots. The current
 Android build also enables keyframe requests after packet loss, tally, identify,
 phone health, and capability-gated controls in the optional CamSure dock.
-The macOS source receives video over Wi-Fi.
+The macOS source receives video and optional phone microphone audio over Wi-Fi.
+Enable **Receive phone microphone** in OBS source properties and **Send
+microphone to OBS** on Android. The mixer controls the received audio.
 
 ## Build and install on the Mac
 

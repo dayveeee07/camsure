@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "wireless-video.hpp"
+#include "wireless-audio.hpp"
 #include "control-v2.hpp"
 
 #include <algorithm>
@@ -195,6 +196,75 @@ void control_v2()
  bad[0] = 'X';
  expect(!try_parse_frame(bad.data(), bad.size(), parsed).has_value(), "Bad CSC2 magic rejected");
 }
+
+void microphone_audio()
+{
+ constexpr uint64_t origin = 10'000'000'000;
+ const Time now{};
+ Slot slot(slot_id);
+ std::array<uint8_t, lease_message_size> claim{};
+ std::memcpy(claim.data(), "CSWS", 4);
+ claim[4] = 1;
+ claim[5] = 2;
+ std::copy(slot_id.begin(), slot_id.end(), claim.begin() + 24);
+ claim[88] = 0x12; claim[89] = 0x34; claim[90] = 0x56; claim[91] = 0x78;
+ expect(slot.reply(claim.data(), claim.size(), peer, now, false).value()[6] == 1, "Audio slot claim");
+ std::vector<uint8_t> packet(32 + pcm_frames * 2);
+ std::memcpy(packet.data(), "CSAP", 4);
+ const auto set_word = [&](size_t offset, uint32_t value) {
+  for (size_t i = 0; i < 4; ++i) packet[offset + i] = uint8_t(value >> (i * 8));
+ };
+ set_word(4, 1);
+ set_word(8, 0x12345678);
+ set_word(16, 1'000'000);
+ set_word(24, pcm_frames);
+ packet[33] = 0xc0;
+ const auto first = parse_pcm(packet.data(), packet.size(), peer, slot, now + 25ms);
+ expect(first && first->pts_us == 1'000'000 && first->samples[0] == -16384, "CSAP signed PCM and phone PTS");
+ expect(!parse_pcm(packet.data(), packet.size(), second_peer, slot, now), "Reject microphone from another phone");
+ expect(!parse_pcm(packet.data(), packet.size() - 1, peer, slot, now), "Reject truncated microphone packet");
+ set_word(8, 0x12345679);
+ expect(!parse_pcm(packet.data(), packet.size(), peer, slot, now), "Reject microphone from another stream");
+ set_word(8, 0x12345678);
+ set_word(28, 2);
+ expect(!parse_pcm(packet.data(), packet.size(), peer, slot, now), "Reject unknown mute flags");
+
+ set_word(16, 1'010'000);
+ set_word(28, 1);
+ const auto second = parse_pcm(packet.data(), packet.size(), peer, slot, now);
+ const PcmBlock third{1'040'000, now + 28ms, false, {}};
+ expect(second && second->muted, "Parse microphone mute flag");
+ WirelessAudio audio;
+ audio.push(*first);
+ expect(!audio.take(now + 30ms, origin + 30'000'000), "Wait for video clock");
+ audio.anchor(1'000'000, origin);
+ audio.push(*second);
+ audio.push(*first);
+ audio.push(*first);
+ audio.push(third);
+ expect(!audio.take(now + 29ms, origin + 29'000'000), "Wait for reorder deadline");
+ const auto output = audio.take(now + 30ms, origin + 30'000'000);
+ expect(output && output->timestamp == origin && output->samples.size() == pcm_frames &&
+  output->samples.front() == -0.5f, "Reordered microphone follows video clock and keeps original level");
+ const auto muted = audio.take(now + 30ms, origin + 30'000'000);
+ expect(muted && muted->timestamp == origin + 10'000'000 && muted->samples.size() == 1440 &&
+  std::all_of(muted->samples.begin(), muted->samples.end(), [](float x) { return x == 0.0f; }),
+  "Source mute and a short audio gap produce timestamped silence");
+ expect(!audio.take(now + 30ms, origin + 30'000'000), "Duplicate or lookahead emitted twice");
+
+ audio.clear();
+ audio.push(*first);
+ audio.push(*second);
+ expect(!audio.take(now + 130ms, origin + 130'000'000), "Stale microphone data expires");
+ audio.push(PcmBlock{1'130'000, now + 130ms, false, {}});
+ audio.push(PcmBlock{1'140'000, now + 140ms, false, {}});
+ const auto resumed = audio.take(now + 160ms, origin + 160'000'000);
+ expect(resumed && resumed->timestamp == origin + 130'000'000, "Mic toggle clears its queue but retains video clock");
+ audio.reset_clock();
+ audio.push(PcmBlock{1'160'000, now + 160ms, false, {}});
+ audio.push(PcmBlock{1'170'000, now + 170ms, false, {}});
+ expect(!audio.take(now + 190ms, origin + 190'000'000), "New lease cannot use the old video clock");
+}
 }
 
 int main()
@@ -204,7 +274,8 @@ int main()
   reassembly();
   keyframe_feedback();
   control_v2();
-  std::cout << "CamSure wireless lease, H.264 reassembly, CSKF feedback, and CSC2 control passed\n";
+  microphone_audio();
+  std::cout << "CamSure wireless lease, H.264, CSKF, CSC2, and PCM audio passed\n";
  } catch (const std::exception &error) {
   std::cerr << error.what() << '\n';
   return 1;

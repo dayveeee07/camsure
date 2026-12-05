@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "wireless-video.hpp"
+#include "wireless-audio.hpp"
 #include "control-v2.hpp"
 #ifdef CAMSURE_CAMERA_DOCK
 #include "../src/camera-dock.hpp"
@@ -219,6 +220,7 @@ struct Advertisement {
 };
 
 enum class Status { stopped, starting, available, connecting, live, failed };
+enum class MicrophoneStatus { off, waiting_video, waiting_phone, receiving };
 
 std::string source_name(obs_source_t *source)
 {
@@ -252,6 +254,47 @@ public:
  }
 
  Status status() const { return current.load(); }
+
+ void set_microphone_enabled(bool enabled)
+ {
+  if (microphone_enabled.load() == enabled) return;
+  std::lock_guard<std::mutex> lock(mutex);
+  microphone_enabled.store(enabled);
+  microphone.clear();
+  ++audio_generation;
+  last_audio_output.store(0);
+ }
+
+ bool microphone_live() const
+ {
+  const auto last = last_audio_output.load();
+  return last && os_gettime_ns() - last < 2'000'000'000ULL;
+ }
+
+ void present_audio(obs_source_t *source)
+ {
+  if (!microphone_enabled.load()) return;
+  for (size_t i = 0; i < pcm_queue_capacity; ++i) {
+   std::optional<PcmOutput> output;
+   uint64_t epoch;
+   {
+    std::lock_guard<std::mutex> lock(mutex);
+    epoch = audio_generation.load();
+    output = microphone.take(Clock::now(), os_gettime_ns());
+   }
+   if (!output || epoch != audio_generation.load()) return;
+   obs_source_audio audio{};
+   audio.data[0] = reinterpret_cast<const uint8_t *>(output->samples.data());
+   audio.frames = uint32_t(output->samples.size());
+   audio.speakers = SPEAKERS_MONO;
+   audio.format = AUDIO_FORMAT_FLOAT;
+   audio.samples_per_sec = pcm_rate;
+   audio.timestamp = output->timestamp;
+   obs_source_output_audio(source, &audio);
+   if (epoch == audio_generation.load()) last_audio_output.store(os_gettime_ns());
+   ++submitted_audio;
+  }
+ }
 
  void rename(std::string name)
  {
@@ -383,6 +426,9 @@ private:
   latest = {};
   clear_output = true;
   last_presented = {};
+  microphone.reset_clock();
+  ++audio_generation;
+  last_audio_output.store(0);
  }
 
  void run(const std::string &id) noexcept
@@ -538,6 +584,13 @@ private:
       const auto response = slot.reply(data, length, peer.sin_addr.s_addr, now, live);
       if (response)
        sendto(media.fd, response->data(), response->size(), MSG_DONTWAIT, reinterpret_cast<sockaddr *>(&peer), peer_size);
+     } else if (is_pcm(data, length)) {
+      if (microphone_enabled.load() && lease == slot.generation()) {
+       if (auto block = parse_pcm(data, length, peer.sin_addr.s_addr, slot, now)) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (microphone_enabled.load()) microphone.push(std::move(*block));
+       }
+      }
      } else if (slot.accepts(data, length, peer.sin_addr.s_addr)) {
       media_peer = peer;
       has_media_peer = true;
@@ -547,25 +600,27 @@ private:
       if (unit && (!waiting || unit->keyframe)) {
        try {
         auto image = decoder.decode(*unit);
-        if (waiting || unit->discontinuity) {
-         obs_origin = os_gettime_ns();
-         pts_origin = unit->pts_us;
-        }
         waiting = false;
         if (image) {
          const auto available = Clock::now();
          ++decoded_count;
-         const auto offset = uint64_t(unit->pts_us - pts_origin);
-         // Reanchor on a time jump so the source never schedules far into the future.
-         const auto host_now = os_gettime_ns();
-         const auto host_elapsed_us = (host_now - obs_origin) / 1000;
-         if (offset > host_elapsed_us + 100000 || offset + 100000 < host_elapsed_us) {
-          obs_origin = host_now;
-          pts_origin = unit->pts_us;
-         }
          if (available - now < 100ms) {
-          const auto timestamp = obs_origin + uint64_t(unit->pts_us - pts_origin) * 1000;
+          const auto host_now = os_gettime_ns();
+          const auto offset = unit->pts_us - pts_origin;
+          const auto host_elapsed_us = (host_now - obs_origin) / 1000;
+          const bool reanchor = !obs_origin || offset < 0 || uint64_t(offset) > host_elapsed_us + 100000 ||
+           uint64_t(offset) + 100000 < host_elapsed_us;
           std::lock_guard<std::mutex> lock(mutex);
+          // Keep the same clock across a short decoder recovery. Rebase both
+          // tracks after a lease change or a larger source/host clock jump.
+          if (reanchor) {
+           obs_origin = host_now;
+           pts_origin = unit->pts_us;
+           microphone.anchor(pts_origin, obs_origin);
+           ++audio_generation;
+           last_audio_output.store(0);
+          }
+          const auto timestamp = obs_origin + uint64_t(unit->pts_us - pts_origin) * 1000;
           latest = PendingFrame{std::move(image), timestamp, lease, available};
          }
         }
@@ -589,6 +644,7 @@ private:
     reassembler = {};
     decoder.reset();
     waiting = true;
+    obs_origin = 0;
     flush(lease);
    }
    maybe_request_keyframe(now, false);
@@ -711,6 +767,10 @@ private:
     if (last_presented == presented) {
      clear_output = true;
      last_presented = {};
+     obs_origin = 0;
+     microphone.reset_clock();
+     ++audio_generation;
+     last_audio_output.store(0);
     }
    }
    current.store(!discovery.ready ? Status::starting : !slot.reserved() ? Status::available :
@@ -721,10 +781,10 @@ private:
      std::lock_guard<std::mutex> lock(mutex);
      submitted = presented_frames;
     }
-    blog(LOG_INFO, "[CamSure] Mac Wi-Fi slot=%s port=%u packets=%llu decoded=%llu submitted=%llu decode-errors=%llu kf-req=%llu",
+    blog(LOG_INFO, "[CamSure] Mac Wi-Fi slot=%s port=%u packets=%llu decoded=%llu submitted=%llu decode-errors=%llu kf-req=%llu audio-blocks=%llu",
      id.c_str(), unsigned(port), static_cast<unsigned long long>(packet_count), static_cast<unsigned long long>(decoded_count),
      static_cast<unsigned long long>(submitted), static_cast<unsigned long long>(decode_failures),
-     static_cast<unsigned long long>(keyframe_requests));
+     static_cast<unsigned long long>(keyframe_requests), static_cast<unsigned long long>(submitted_audio.load()));
     last_report = now;
    }
   }
@@ -741,6 +801,9 @@ private:
  mutable std::mutex mutex;
  std::string advertised_name;
  PendingFrame latest;
+ WirelessAudio microphone;
+ std::atomic<bool> microphone_enabled{false};
+ std::atomic<uint64_t> audio_generation{0}, last_audio_output{0}, submitted_audio{0};
  Time last_presented;
  uint64_t generation = 0, presented_frames = 0, current_kf_requests = 0;
  bool clear_output = false;
@@ -783,7 +846,9 @@ struct Source {
  }
  obs_source_t *obs;
  std::atomic<bool> enabled{true}, start_requested{true};
+ std::atomic<bool> receive_microphone{false};
  std::atomic<Status> status{Status::starting};
+ std::atomic<MicrophoneStatus> microphone_status{MicrophoneStatus::off};
  // UI callbacks keep a receiver alive while the video tick can stop or replace it.
  std::shared_ptr<Receiver> receiver;
  std::shared_ptr<Receiver> current_receiver() const { return std::atomic_load(&receiver); }
@@ -803,10 +868,23 @@ const char *label(Status status)
  return "";
 }
 
+const char *microphone_label(MicrophoneStatus status)
+{
+ switch (status) {
+ case MicrophoneStatus::off: return "Microphone reception off";
+ case MicrophoneStatus::waiting_video: return "Waiting for camera video";
+ case MicrophoneStatus::waiting_phone: return "Waiting for phone microphone";
+ case MicrophoneStatus::receiving: return "Receiving audio";
+ }
+ return "";
+}
+
 void tick(void *data, float) noexcept
 {
  auto &source = *static_cast<Source *>(data);
  auto status = source.status.load();
+ const bool receive_microphone = source.receive_microphone.load();
+ auto mic_status = receive_microphone ? MicrophoneStatus::waiting_video : MicrophoneStatus::off;
  try {
   auto receiver = source.current_receiver();
   if (!source.enabled.load()) {
@@ -835,15 +913,23 @@ void tick(void *data, float) noexcept
     }
     const int tally = obs_source_active(source.obs) ? 2 : obs_source_showing(source.obs) ? 1 : 0;
     receiver->set_tally(tally);
+    receiver->set_microphone_enabled(receive_microphone);
     receiver->present(source.obs);
+    receiver->present_audio(source.obs);
     status = receiver->status();
+    if (receive_microphone && receiver->microphone_live())
+     mic_status = MicrophoneStatus::receiving;
+    else if (receive_microphone && status == Status::live)
+     mic_status = MicrophoneStatus::waiting_phone;
    }
   }
  } catch (const std::exception &error) {
   blog(LOG_ERROR, "[CamSure] Mac Wi-Fi source failed: %s", error.what());
   status = Status::failed;
  }
- if (source.status.exchange(status) != status) obs_source_update_properties(source.obs);
+ const bool status_changed = source.status.exchange(status) != status;
+ const bool microphone_changed = source.microphone_status.exchange(mic_status) != mic_status;
+ if (status_changed || microphone_changed) obs_source_update_properties(source.obs);
 }
 
 obs_properties_t *properties(void *data)
@@ -852,6 +938,9 @@ obs_properties_t *properties(void *data)
  auto *props = obs_properties_create();
  const auto status = source ? source->status.load() : Status::starting;
  obs_properties_add_text(props, "status", label(status), OBS_TEXT_INFO);
+ obs_properties_add_bool(props, "audio_enabled", "Receive phone microphone");
+ const auto mic_status = source ? source->microphone_status.load() : MicrophoneStatus::off;
+ obs_properties_add_text(props, "audio_status", microphone_label(mic_status), OBS_TEXT_INFO);
  const auto receiver = source ? source->current_receiver() : nullptr;
  const std::string health = receiver ? receiver->health_summary() : "Phone health: stopped";
  obs_properties_add_text(props, "health", health.c_str(), OBS_TEXT_INFO);
@@ -899,7 +988,7 @@ CameraDockStatus camera_dock_status(obs_source_t *source)
  if (!s) return out;
  const auto st = s->status.load();
  out.connection = label(st);
- out.microphone = "Audio: macOS wireless (video only)";
+ out.microphone = microphone_label(s->microphone_status.load());
  out.tally = obs_source_active(source) ? TallyState::Program
   : obs_source_showing(source) ? TallyState::Preview
   : TallyState::Idle;
@@ -944,11 +1033,17 @@ bool obs_module_load(void)
  obs_source_info info{};
  info.id = "camsure_camera";
  info.type = OBS_SOURCE_TYPE_INPUT;
- info.output_flags = OBS_SOURCE_ASYNC_VIDEO;
+ info.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_AUDIO;
  info.get_name = [](void *) { return "CamSure Camera"; };
- info.create = [](obs_data_t *, obs_source_t *obs) -> void * {
+ info.get_defaults = [](obs_data_t *data) { obs_data_set_default_bool(data, "audio_enabled", false); };
+ info.create = [](obs_data_t *data, obs_source_t *obs) -> void * {
   obs_source_set_async_unbuffered(obs, true);
-  return new (std::nothrow) Source(obs);
+  auto *source = new (std::nothrow) Source(obs);
+  if (source) source->receive_microphone.store(obs_data_get_bool(data, "audio_enabled"));
+  return source;
+ };
+ info.update = [](void *data, obs_data_t *settings) {
+  static_cast<Source *>(data)->receive_microphone.store(obs_data_get_bool(settings, "audio_enabled"));
  };
  info.destroy = [](void *data) { delete static_cast<Source *>(data); };
  info.get_properties = properties;

@@ -10,7 +10,7 @@ project(CamSureMac LANGUAGES CXX)
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(camsure-mac-wireless-test wireless-video.cpp control-v2.cpp wireless-video-test.cpp)
+  add_executable(camsure-mac-wireless-test wireless-video.cpp wireless-audio.cpp control-v2.cpp wireless-video-test.cpp)
   target_compile_features(camsure-mac-wireless-test PRIVATE cxx_std_17)
   add_test(NAME camsure-mac-wireless COMMAND camsure-mac-wireless-test)
 endif()
@@ -58,7 +58,7 @@ set(simde_license "${CMAKE_CURRENT_BINARY_DIR}/LICENSE-SIMDe")
 configure_file("${simde_headers_SOURCE_DIR}/COPYING" "${simde_license}" COPYONLY)
 set_source_files_properties("${simde_license}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 
-add_library(obs-camsure MODULE macos-camera.cpp wireless-video.cpp control-v2.cpp "${simde_license}")
+add_library(obs-camsure MODULE macos-camera.cpp wireless-video.cpp wireless-audio.cpp control-v2.cpp "${simde_license}")
 target_compile_features(obs-camsure PRIVATE cxx_std_17)
 target_include_directories(obs-camsure SYSTEM PRIVATE
   "${obs_headers_dir}" "${CMAKE_CURRENT_BINARY_DIR}" "${simde_headers_SOURCE_DIR}")
