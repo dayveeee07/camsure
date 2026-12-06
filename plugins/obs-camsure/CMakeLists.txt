@@ -4,8 +4,8 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/common/bootstrap.cmake" NO_POLICY_SCO
 
 project(${_name} VERSION ${_version})
 
-option(ENABLE_FRONTEND_API "Use obs-frontend-api for UI functionality" OFF)
-option(ENABLE_QT "Use Qt functionality" OFF)
+option(ENABLE_FRONTEND_API "Use obs-frontend-api for UI functionality" ON)
+option(ENABLE_QT "Use Qt functionality" ON)
 
 include(compilerconfig)
 include(defaults)
@@ -22,7 +22,7 @@ if(ENABLE_FRONTEND_API)
 endif()
 
 if(ENABLE_QT)
-  find_package(Qt6 COMPONENTS Widgets Core)
+  find_package(Qt6 REQUIRED COMPONENTS Widgets Core)
   target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE Qt6::Core Qt6::Widgets)
   target_compile_options(
     ${CMAKE_PROJECT_NAME}
@@ -34,9 +34,14 @@ if(ENABLE_QT)
   )
 endif()
 
-target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.cpp src/video-decoder.cpp src/video-session.cpp src/audio-session.cpp src/receiver-process.cpp src/zoom-control.cpp)
+if(ENABLE_FRONTEND_API AND ENABLE_QT)
+  target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/camera-dock.cpp)
+  target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE CAMSURE_CAMERA_DOCK)
+endif()
+
+target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.cpp src/video-decoder.cpp src/video-session.cpp src/audio-session.cpp src/opus-decoder.cpp src/receiver-process.cpp src/zoom-control.cpp)
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE iphlpapi ws2_32)
-list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/.deps/obs-studio-31.1.1/cmake/finders")
+list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/.deps/obs-studio-31.1.1/cmake/finders")
 find_package(FFmpeg REQUIRED COMPONENTS avcodec avutil)
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE FFmpeg::avcodec FFmpeg::avutil)
 # The pinned avcodec binary imports these runtime dependencies even though
@@ -64,6 +69,13 @@ if(CAMSURE_BUILD_TESTS)
   add_executable(camsure-audio-converter-test tests/audio-converter.cpp)
   target_include_directories(camsure-audio-converter-test PRIVATE src)
   target_compile_features(camsure-audio-converter-test PRIVATE cxx_std_17)
+  add_executable(camsure-opus-audio-test tests/opus-audio.cpp src/opus-decoder.cpp)
+  target_include_directories(camsure-opus-audio-test PRIVATE src)
+  target_compile_definitions(camsure-opus-audio-test PRIVATE NOMINMAX)
+  target_compile_features(camsure-opus-audio-test PRIVATE cxx_std_17)
+  target_link_libraries(camsure-opus-audio-test PRIVATE FFmpeg::avcodec FFmpeg::avutil)
+  add_custom_command(TARGET camsure-opus-audio-test POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${camsure_codec_dlls} "$<TARGET_FILE_DIR:camsure-opus-audio-test>")
   add_executable(camsure-audio-clock-test tests/audio-clock.cpp)
   target_include_directories(camsure-audio-clock-test PRIVATE src)
   target_compile_features(camsure-audio-clock-test PRIVATE cxx_std_17)
@@ -83,4 +95,7 @@ if(CAMSURE_BUILD_TESTS)
   add_executable(camsure-lifecycle-test tests/lifecycle.cpp)
   target_link_libraries(camsure-lifecycle-test PRIVATE OBS::libobs)
   target_compile_features(camsure-lifecycle-test PRIVATE cxx_std_17)
+  if(ENABLE_FRONTEND_API AND ENABLE_QT)
+    target_compile_definitions(camsure-lifecycle-test PRIVATE CAMSURE_CAMERA_DOCK)
+  endif()
 endif()

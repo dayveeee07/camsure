@@ -55,3 +55,16 @@ fun exposureSliderValue(position: Int, minimum: Long, maximum: Long): Long =
 fun exposureSliderPosition(value: Long, minimum: Long, maximum: Long): Int =
     if (minimum == maximum) 0 else (1000 * kotlin.math.ln(value.coerceIn(minimum, maximum).toDouble() / minimum) /
         kotlin.math.ln(maximum.toDouble() / minimum)).toInt().coerceIn(0, 1000)
+
+private val CANONICAL_SHUTTER_NS = listOf(
+    33_333_333L,
+    20_000_000L,
+    16_666_667L,
+    10_000_000L,
+    8_333_333L,
+    4_000_000L,
+    2_000_000L
+)
+
+fun shutterDetents(minNs: Long, maxNs: Long): List<Long> =
+    CANONICAL_SHUTTER_NS.filter { it in minNs..maxNs }

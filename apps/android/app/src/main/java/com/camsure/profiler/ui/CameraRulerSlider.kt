@@ -21,7 +21,14 @@ class CameraRulerSlider(context: Context) : SeekBar(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textAlign = Paint.Align.CENTER
-        textSize = 12f * resources.displayMetrics.scaledDensity
+        textSize = 11f * resources.displayMetrics.scaledDensity
+        setShadowLayer(2f * density, 0f, density, Color.BLACK)
+    }
+    private val indicatorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = HudColors.AMBER
+        strokeWidth = 2f * density
+        strokeCap = Paint.Cap.ROUND
+        style = Paint.Style.FILL_AND_STROKE
         setShadowLayer(2f * density, 0f, density, Color.BLACK)
     }
     private var downX = 0f
@@ -75,15 +82,14 @@ class CameraRulerSlider(context: Context) : SeekBar(context) {
                 canvas.drawLine(minorX, 34f * density, minorX, 42f * density, paint)
             }
         }
-        paint.alpha = if (isEnabled) 255 else 100
-        paint.strokeWidth = 2f * density
-        canvas.drawLine(center, 22f * density, center, 52f * density, paint)
+        indicatorPaint.alpha = if (isEnabled) 255 else 100
+        canvas.drawLine(center, 22f * density, center, 52f * density, indicatorPaint)
         canvas.drawPath(Path().apply {
             moveTo(center, 50f * density)
             lineTo(center - 4f * density, 58f * density)
             lineTo(center + 4f * density, 58f * density)
             close()
-        }, paint)
+        }, indicatorPaint)
     }
 
     private fun drawVertical(canvas: Canvas) {
@@ -109,15 +115,14 @@ class CameraRulerSlider(context: Context) : SeekBar(context) {
             }
         }
         paint.textAlign = Paint.Align.CENTER
-        paint.alpha = if (isEnabled) 255 else 100
-        paint.strokeWidth = 2f * density
-        canvas.drawLine(axis - 4f * density, center, axis + 20f * density, center, paint)
+        indicatorPaint.alpha = if (isEnabled) 255 else 100
+        canvas.drawLine(axis - 4f * density, center, axis + 20f * density, center, indicatorPaint)
         canvas.drawPath(Path().apply {
             moveTo(axis - 2f * density, center)
             lineTo(axis - 10f * density, center - 5f * density)
             lineTo(axis - 10f * density, center + 5f * density)
             close()
-        }, paint)
+        }, indicatorPaint)
     }
 
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {

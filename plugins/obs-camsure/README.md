@@ -1,20 +1,62 @@
 # CamSure native OBS plugin
 
+The [macOS Wi-Fi build guide](macos/README.md) covers the Intel Ventura
+development build and real-phone acceptance.
+
+## Easy Windows installation
+
+Close OBS and run `dist/CamSure-Setup-0.1.0-x64.exe`. Accept the Windows
+administrator prompt, select Install, then Finish. Open OBS and add **CamSure
+Camera**. Setup installs the complete plugin in ProgramData and bundles a private
+.NET runtime; a separate .NET installation and manual folder copying are unnecessary.
+Windows Settings > Apps > Installed apps > **CamSure OBS Plugin** provides uninstall.
+Setup/update/uninstall block while OBS or a CamSure receiver runs. Scenes/profiles
+and other plugins are untouched. The installer is an unsigned development build;
+new-PC real-camera acceptance and public-release signing/source compliance remain open.
+
+Developer build (existing native CMake preset must already be configured):
+
+~~~powershell
+./build-installer.ps1 -IsccPath 'C:/path/to/Inno Setup 6/ISCC.exe'
+~~~
+
+Requires PowerShell 7, Inno Setup 6.7+ and the existing native/.NET build tools. The script builds
+the current native plugin, stages all decoder dependencies/notices, publishes a
+self-contained win-x64 receiver, copies that exact runtime's license/notices,
+runs receiver self-tests and records SHA256 hashes in `package-manifest.json`.
+Each build uses a fresh ignored `build-installer/package-*` directory, leaving
+the manual stage/data receiver and installed plugin intact. Output is under `dist/`.
+No runtime download or firewall changes occur during setup. If Windows prompts,
+allow the receiver on the appropriate private local network.
+
+For isolated acceptance, build with `-TestPackage`, then run
+`./installer/test-installer.ps1`. This separate executable installs only to
+`build-installer/test-install`, without elevation or Apps registration. It exercises
+OBS-running blocks, fixed destination, payload hashes, private receiver launch,
+update and uninstall while preserving an unrelated file. Inspect/remove the
+leftover test sentinel before another run. Never distribute the test executable.
+
 ## Connection setup inside OBS
 
-Enable **Manage receiver in OBS (no PowerShell)** in CamSure Camera properties.
-Select Wireless or USB Network, choose the explicit PC adapter/IPv4 and port,
-and in USB mode enter the phone tethering IPv4. Click Start receiver, then Start
-on Android. Stop and status are available in the same source properties; connection
-edits are locked while active. Saved settings restore, but reception starts explicitly.
+New CamSure Camera sources default to automatic wireless reception. Name the
+sources **Cam A**, **Cam B**, etc.; saved automatic sources also start with OBS.
+On Android select the named camera slot and press Start. No adapter/IP/port entry.
+Stop receiver remains stopped until Start or the next source/OBS load. Disable
+Automatic wireless while stopped for Advanced manual adapter/port operation.
+Existing explicitly unmanaged sources retain their external receiver workflow.
+USB Network retains explicit tethering adapter selection and Start receiver.
 USB resolves the phone address automatically; Advanced retains manual peer and port setup.
 Existing saved manual USB peers and external receiver scenes remain compatible. Detailed setup and separate
-physical acceptance: ../../docs/OBS_CONNECTION_TESTING.md.
+physical acceptance: ../../docs/WIRELESS_CONNECTION_TESTING.md and ../../docs/OBS_CONNECTION_TESTING.md.
+
+Open **Docks > CamSure** to see connection and microphone status for each
+CamSure source in the current scene collection. Adjust zoom there when the
+connected camera supports it. Open the source properties for setup and diagnostics.
 
 Before native build/stage, run `./package-receiver.ps1` from this directory to
-publish the existing receiver into `data/receiver`. Normal users need Windows x64
+publish the existing receiver into `data/receiver`. The manual stage needs Windows x64
 .NET 10 runtime, but no SDK or PowerShell. Install the entire staged folder with
-OBS closed. This local framework-dependent package is not a public installer.
+OBS closed. The setup executable above includes its own private runtime instead.
 
 Registers **CamSure Camera**, with independent per-instance diagnostic output.
 The optional **Real camera video** mode receives transport-neutral H.264 access
@@ -34,8 +76,11 @@ Samsung ten-minute real-video/recovery baseline pass with limitations. See
 
 The official template bootstraps hash-pinned OBS 31.1.1 sources and obs-deps
 2025-07-11 into .deps, then builds/installs SDK development artifacts locally.
-It also downloads the template's Qt dependency bundle; CamSure itself does not
-link Qt or the frontend API. Do not install the SDK's obs.dll into your OBS runtime.
+The standard Windows presets build the dock against the SDK's Qt and OBS frontend
+API. The installed plugin uses the Qt and frontend libraries provided by OBS.
+Reconfigure an existing build with the preset to enable the dock. For a source-only
+build, pass `-DENABLE_FRONTEND_API=OFF -DENABLE_QT=OFF` during configure.
+Do not install the SDK's obs.dll into your OBS runtime.
 
 ## Configure / build / stage
 

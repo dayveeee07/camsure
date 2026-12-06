@@ -15,13 +15,15 @@ struct EncodedVideoAccessUnit {
  bool keyframe = false, discontinuity = false;
  int64_t reconstructed_qpc = 0;
 };
-enum class PixelFormat { I420 };
+enum class PixelFormat { I420, NV12 };
 struct DecodedVideoFrame {
- uint32_t width = 0, height = 0, stride = 0;
+ uint32_t width = 0, height = 0;
  PixelFormat format = PixelFormat::I420;
  bool full_range = false, bt601 = false;
  int64_t presentation_time_us = 0;
- std::vector<uint8_t> pixels; // tight I420: Y, U, V; decoder crop already applied
+ uint8_t *data[3] = {nullptr, nullptr, nullptr};
+ uint32_t linesize[3] = {0, 0, 0};
+ std::shared_ptr<const void> owner; // ref-counted decoded plane storage (zero extra CPU copy)
 };
 // All calls and destruction belong to the session decoder thread.
 class VideoDecoder {

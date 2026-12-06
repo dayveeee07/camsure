@@ -6,7 +6,7 @@ using System.Diagnostics;
 // Host-only test sender. Synthetic H.264 from the native decoder probe; no phone proof.
 internal static class ReplayTest
 {
-    public static int Run(string fixture, int port, bool audio = false)
+    public static int Run(string fixture, int port, bool audio = false, string? slotId = null, bool induceLoss = true, bool confirmFeedback = false)
     {
         var units = new List<(byte[] Bytes, bool Key)>();
         using (var file = File.OpenRead(fixture))
@@ -23,15 +23,41 @@ internal static class ReplayTest
         }
         using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         var destination = new IPEndPoint(IPAddress.Loopback, port);
+        using var setup = slotId is null ? null : new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { ReceiveTimeout = 1000 };
+        setup?.Connect(destination);
+        var owner = new byte[32]; System.Security.Cryptography.RandomNumberGenerator.Fill(owner);
+        byte Slot(byte operation, uint stream) {
+            if (slotId is null) return 0;
+            var request = new byte[96]; "CSWS"u8.CopyTo(request); request[4] = 1; request[5] = operation;
+            System.Security.Cryptography.RandomNumberGenerator.Fill(request.AsSpan(8, 16));
+            System.Text.Encoding.ASCII.GetBytes(slotId).CopyTo(request, 24); owner.CopyTo(request, 56);
+            BinaryPrimitives.WriteUInt32BigEndian(request.AsSpan(88), stream);
+            setup!.Send(request); var reply = new byte[97];
+            int count;
+            try { count = setup.Receive(reply); }
+            catch (SocketException error) { throw new InvalidOperationException($"Wireless slot operation {operation} got no response on {port}.", error); }
+            if (count != 96 || reply[5] != (operation | 128) ||
+                (reply[6] != (operation == 4 ? 0 : 1) && (operation != 5 || reply[6] != 5)) ||
+                !reply.AsSpan(8, 88).SequenceEqual(request.AsSpan(8))) throw new InvalidOperationException("Synthetic wireless slot handshake failed.");
+            return reply[6];
+        }
         ushort sequence = 0;
         for (uint run = 1; run <= 2; run++)
         {
+            Slot(2, run);
+            if (confirmFeedback && Slot(5, run) != 1) throw new InvalidOperationException("OBS reported live video before receiving this stream.");
+            var sawLive = false;
             var clock = Stopwatch.StartNew();
+            var nextRenew = 1.0;
             var audioIndex = 0;
             for (var cycle = 0; cycle < 3; cycle++)
             for (var index = 0; index < units.Count; index++)
             {
                 var unit = units[index]; var nals = Split(unit.Bytes);
+                if (clock.Elapsed.TotalSeconds >= nextRenew) {
+                    sawLive |= Slot(confirmFeedback ? (byte)5 : (byte)3, run) == 5;
+                    nextRenew = clock.Elapsed.TotalSeconds + 1;
+                }
                 long pts = 1_000_000 + ((long)cycle * units.Count + index) * 33_333;
                 uint timestamp = (uint)Math.Round((pts - 1_000_000) * .09, MidpointRounding.AwayFromZero);
                 for (var n = 0; n < nals.Count; n++)
@@ -40,7 +66,7 @@ internal static class ReplayTest
                     if (nal.Length <= 1100)
                     {
                         var packet = ReceiverSelfTest.Packet(++sequence, timestamp, pts, nal, n == nals.Count - 1, unit.Key, run);
-                        if (run == 1 && cycle == 1 && index == 10 && n == nals.Count - 1 && !unit.Key)
+                        if (induceLoss && run == 1 && cycle == 1 && index == 10 && n == nals.Count - 1 && !unit.Key)
                         { Console.WriteLine("Synthetic induced RTP packet loss"); continue; }
                         socket.SendTo(packet, destination);
                     }
@@ -70,8 +96,11 @@ internal static class ReplayTest
                     Thread.Sleep(1);
                 }
             }
+            Slot(4, run);
+            if (confirmFeedback && !sawLive) throw new InvalidOperationException("Fresh video never made it back through the OBS confirmation reply.");
             if (run == 1) { Console.WriteLine("Synthetic sender pause/restart (new stream identity)"); Thread.Sleep(1900); sequence = 0; }
         }
+        if (confirmFeedback) Console.WriteLine("PASS: OBS feedback distinguished Sending and Live for two successive camera epochs.");
         Console.WriteLine("PASS: synthetic 1080p RTP replay sent with FU-A and stream stop/restart.");
         return 0;
     }

@@ -1,0 +1,5 @@
+
+Algorithm : SHA256
+Hash      : D72646C3490EE83DA4A33D4F232A0C156326508586AC992D3305AD672DDB67E0
+Path      : E:\Game Development\Apps\CamSure\plugins\obs-camsure\dist\CamSure-Setup-0.1.0-x64.exe
+

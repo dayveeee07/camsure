@@ -3,15 +3,19 @@
 #include <obs-module.h>
 #include <util/platform.h>
 #include <graphics/vec4.h>
+#include <algorithm>
 #include <array>
-#include <cstdio>
-#include <filesystem>
-#include <stdexcept>
-#include <string>
-#include <windows.h>
 #include <atomic>
 #include <cmath>
-#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+#include <windows.h>
 
 struct AudioProbe {
  std::atomic<unsigned> blocks{0}, tone{0}, silence{0}, adjusted{0};
@@ -31,6 +35,30 @@ static void require(bool ok, const char *message)
 {
 	if (!ok)
 		throw std::runtime_error(message);
+}
+
+static void verify_obs_frame_pixels(const obs_source_frame *frame, uint32_t expected_w, uint32_t expected_h)
+{
+	require(frame && frame->width == expected_w && frame->height == expected_h, "Decoded OBS dimensions");
+	require(frame->format == VIDEO_FORMAT_NV12 || frame->format == VIDEO_FORMAT_I420, "Decoded OBS format");
+	require(frame->data[0] != nullptr && frame->linesize[0] >= expected_w, "Decoded OBS luma plane");
+	const uint8_t y = frame->data[0][size_t(frame->linesize[0]) * 10 + 10];
+	require(y >= 70 && y <= 95, "Decoded OBS luma");
+	if (frame->format == VIDEO_FORMAT_NV12) {
+		require(frame->data[1] != nullptr && frame->linesize[1] >= expected_w, "Decoded OBS NV12 chroma plane");
+		const uint8_t u = frame->data[1][size_t(frame->linesize[1]) * 5 + 10];
+		const uint8_t v = frame->data[1][size_t(frame->linesize[1]) * 5 + 11];
+		require(u >= 82 && u <= 98, "Decoded OBS NV12 U chroma");
+		require(v >= 172 && v <= 188, "Decoded OBS NV12 V chroma");
+	} else {
+		require(frame->data[1] != nullptr && frame->data[2] != nullptr &&
+			frame->linesize[1] >= expected_w / 2 && frame->linesize[2] >= expected_w / 2,
+			"Decoded OBS I420 chroma planes");
+		const uint8_t u = frame->data[1][size_t(frame->linesize[1]) * 5 + 5];
+		const uint8_t v = frame->data[2][size_t(frame->linesize[2]) * 5 + 5];
+		require(u >= 82 && u <= 98, "Decoded OBS I420 U chroma");
+		require(v >= 172 && v <= 188, "Decoded OBS I420 V chroma");
+	}
 }
 
 static void drain_destruction()
@@ -79,7 +107,8 @@ static uint64_t fingerprint(obs_source_t *source, unsigned delay_ms = 100)
 
 int main(int argc, char **argv)
 {
-	if (argc != 3 && argc != 4 && !(argc == 6 && std::string(argv[3]) == "--zoom")) {
+	if (argc != 3 && argc != 4 && !(argc == 5 && std::string(argv[3]) == "--video-4cam") &&
+	    !(argc == 6 && std::string(argv[3]) == "--zoom")) {
 		std::fprintf(
 			stderr,
 			"Usage: camsure-lifecycle-test plugin.dll plugin-data-directory\nRun from OBS bin/64bit with that directory on PATH.\n");
@@ -90,9 +119,20 @@ int main(int argc, char **argv)
 	obs_source_t *duplicate = nullptr;
 	obs_data_array_t *saved = nullptr;
 	try {
+#ifdef CAMSURE_CAMERA_DOCK
+		// OBS preloads these libraries in the desktop app. Load them from the
+		// same OBS runtime when this standalone executable opens the plugin.
+		const auto obs_bin = std::filesystem::current_path();
+		for (const auto *library : {L"Qt6Widgets.dll", L"obs-frontend-api.dll"}) {
+			require(LoadLibraryExW((obs_bin / library).c_str(), nullptr,
+					       LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) != nullptr,
+				"Could not load the OBS frontend runtime. Run from OBS bin/64bit.");
+		}
+#endif
 		started = obs_startup("en-US", nullptr, nullptr);
 		require(started, "obs_startup failed");
-        const bool test_audio = argc == 4 && std::string(argv[3]) == "--video-audio";
+        const bool hot_audio = argc == 4 && std::string(argv[3]) == "--video-audio-hot";
+        const bool test_audio = hot_audio || (argc == 4 && std::string(argv[3]) == "--video-audio");
         AudioProbe audio_probe, isolated_audio_probe;
         if (test_audio) {
             obs_audio_info audio{}; audio.samples_per_sec = 48000; audio.speakers = SPEAKERS_STEREO;
@@ -113,9 +153,104 @@ int main(int argc, char **argv)
 		obs_module_t *module = nullptr;
 		require(obs_open_module(&module, argv[1], argv[2]) == MODULE_SUCCESS, "Plugin load failed");
         require(obs_init_module(module), "Plugin initialization failed");
+        if (argc == 4 && std::string(argv[3]) == "--wireless-feedback") {
+            sources[0] = obs_source_create("camsure_camera", "Feedback probe", nullptr, nullptr);
+            require(sources[0] != nullptr, "Feedback source create");
+            auto wait_state = [&](const char *expected) {
+                for (unsigned i = 0; i < 480; ++i) {
+                    auto *props = obs_source_properties(sources[0]);
+                    const std::string status = obs_property_description(obs_properties_get(props, "receiver_status"));
+                    obs_properties_destroy(props);
+                    if (status.find(expected) != std::string::npos) return;
+                    os_sleep_ms(50);
+                }
+                throw std::runtime_error(std::string("Wireless feedback timeout: ") + expected);
+            };
+            wait_state("camera video received by OBS");
+            wait_state("restarting the receiver");
+            wait_state("camera video received by OBS");
+            os_sleep_ms(10'000); // Allow the sender to verify a second epoch before clicking Stop.
+            auto *props = obs_source_properties(sources[0]);
+            obs_property_button_clicked(obs_properties_get(props, "stop_receiver"), sources[0]);
+            obs_properties_destroy(props);
+            wait_state("Stopped");
+            os_sleep_ms(1200);
+            wait_state("Stopped");
+            obs_source_release(sources[0]); sources[0] = nullptr; drain_destruction();
+            std::puts("PASS: managed OBS source received video, recovered its exited helper, and honored explicit Stop.");
+            obs_shutdown(); return 0;
+        }
+        if (argc == 4 && std::string(argv[3]) == "--wireless-auto") {
+            auto state = [](obs_source_t *source) {
+                auto *props = obs_source_properties(source);
+                std::string result = obs_property_description(obs_properties_get(props, "receiver_status"));
+                obs_properties_destroy(props); return result;
+            };
+            auto wait_state = [&](obs_source_t *source, const char *expected) {
+                for (unsigned i = 0; i < 180; ++i) {
+                    if (state(source).find(expected) != std::string::npos) return;
+                    os_sleep_ms(50);
+                }
+                throw std::runtime_error("Automatic source timeout: " + state(source));
+            };
+            auto click = [](obs_source_t *source, const char *button) {
+                auto *props = obs_source_properties(source);
+                obs_property_button_clicked(obs_properties_get(props, button), source);
+                obs_properties_destroy(props);
+            };
+            auto pipe = [](obs_source_t *source) {
+                auto *settings = obs_source_get_settings(source);
+                std::string value = obs_data_get_string(settings, "au_pipe"); obs_data_release(settings); return value;
+            };
+            sources[0] = obs_source_create("camsure_camera", "Cam A", nullptr, nullptr);
+            sources[1] = obs_source_create("camsure_camera", "Cam B", nullptr, nullptr);
+            auto *legacy_settings = obs_data_create();
+            obs_data_set_bool(legacy_settings, "live_video", true);
+            obs_data_set_string(legacy_settings, "au_pipe", "camsure-legacy-external");
+            auto *legacy = obs_source_create("camsure_camera", "Legacy external", legacy_settings, nullptr);
+            obs_data_release(legacy_settings);
+            legacy_settings = obs_source_get_settings(legacy);
+            require(!obs_data_get_bool(legacy_settings, "managed_receiver"), "Implicit legacy external source stays unmanaged");
+            require(std::string(obs_data_get_string(legacy_settings, "au_pipe")) == "camsure-legacy-external", "Legacy pipe preserved");
+            obs_data_release(legacy_settings); obs_source_release(legacy); drain_destruction();
+            for (unsigned i = 0; i < 2; ++i) {
+                require(sources[i] != nullptr, "Automatic source create");
+                wait_state(sources[i], i ? "select Cam B" : "select Cam A");
+                auto *props = obs_source_properties(sources[i]);
+                auto *settings = obs_source_get_settings(sources[i]);
+                obs_properties_apply_settings(props, settings);
+                require(!*obs_data_get_string(settings, "pc_adapter"), "Automatic source needs no saved adapter");
+                require(!obs_property_visible(obs_properties_get(props, "pc_adapter")) &&
+                    !obs_property_visible(obs_properties_get(props, "media_port")), "Automatic setup hides adapter/port");
+                obs_data_release(settings); obs_properties_destroy(props);
+            }
+            const auto first = pipe(sources[0]), second = pipe(sources[1]);
+            require(first != second, "Automatic source pipe isolation");
+            duplicate = obs_source_duplicate(sources[0], "Cam A copy", false);
+            wait_state(duplicate, "select Cam A copy");
+            require(pipe(duplicate) != first && pipe(duplicate) != second, "Automatic duplicate gets own UUID");
+            obs_source_release(duplicate); duplicate = nullptr; drain_destruction();
+            click(sources[0], "stop_receiver"); wait_state(sources[0], "Stopped");
+            os_sleep_ms(500);
+            require(state(sources[0]).find("Stopped") != std::string::npos, "Explicit Stop stays stopped");
+            require(state(sources[1]).find("select Cam B") != std::string::npos, "A Stop preserves B");
+            obs_source_set_name(sources[0], "Pulpit");
+            click(sources[0], "start_receiver"); wait_state(sources[0], "select Pulpit");
+            require(pipe(sources[0]) == first, "Rename preserves assignment UUID");
+            auto *saved = obs_save_source(sources[0]);
+            obs_source_release(sources[0]); sources[0] = nullptr; drain_destruction();
+            sources[0] = obs_load_source(saved); obs_data_release(saved);
+            wait_state(sources[0], "select Pulpit");
+            require(pipe(sources[0]) == first, "Saved slot automatically restarts with same identity");
+            for (auto *&source : sources) { if (source) obs_source_release(source); source = nullptr; }
+            drain_destruction();
+            std::puts("PASS: automatic named wireless sources without adapters/ports, concurrent receivers, hidden Advanced fields, duplicate identity, explicit Stop, rename/restart, save/load autostart and cleanup. Host only.");
+            obs_shutdown(); return 0;
+        }
         if (argc == 6 && std::string(argv[3]) == "--zoom") {
             for (unsigned i = 0; i < 2; ++i) {
                 auto *settings = obs_data_create();
+            obs_data_set_bool(settings, "managed_receiver", false);
                 obs_data_set_bool(settings, "live_video", true);
                 obs_data_set_string(settings, "au_pipe", argv[4 + i]);
                 obs_data_set_double(settings, "zoom_ratio", 7.0); // scene value must never replay
@@ -172,7 +307,9 @@ int main(int argc, char **argv)
             std::string adapter;
             for (unsigned i = 0; i < 2; ++i) {
                 auto *settings = obs_data_create();
+            obs_data_set_bool(settings, "managed_receiver", false);
                 obs_data_set_bool(settings, "managed_receiver", true);
+                obs_data_set_bool(settings, "wireless_auto", false);
                 obs_data_set_int(settings, "media_port", 5021 + i);
                 if (i) obs_data_set_string(settings, "pc_adapter", adapter.c_str());
                 sources[i] = obs_source_create("camsure_camera", i ? "Receiver B" : "Receiver A", settings, nullptr);
@@ -219,7 +356,9 @@ int main(int argc, char **argv)
         }
         if (argc == 4 && std::string(argv[3]) == "--managed") {
             auto *settings = obs_data_create();
+            obs_data_set_bool(settings, "managed_receiver", false);
             obs_data_set_bool(settings, "managed_receiver", true);
+                obs_data_set_bool(settings, "wireless_auto", false);
             obs_data_set_string(settings, "au_pipe", "camsure-source-owner-test");
             obs_data_set_int(settings, "media_port", 5019);
             sources[0] = obs_source_create("camsure_camera", "Managed source probe", settings, nullptr);
@@ -238,6 +377,11 @@ int main(int argc, char **argv)
                 const std::string text = obs_property_description(obs_properties_get(p, "receiver_status"));
                 obs_properties_destroy(p); return text;
             };
+            auto mic_state = [&] {
+                auto *p = obs_source_properties(sources[0]);
+                const std::string text = obs_property_description(obs_properties_get(p, "audio_status"));
+                obs_properties_destroy(p); return text;
+            };
             auto wait_state = [&](const char *expected) {
                 for (unsigned i = 0; i < 150; ++i) {
                     if (state().find(expected) != std::string::npos) return;
@@ -251,6 +395,16 @@ int main(int argc, char **argv)
                 obs_properties_destroy(props); wait_state("Waiting for phone");
                 props = obs_source_properties(sources[0]);
                 require(!obs_property_enabled(obs_properties_get(props, "pc_adapter")), "Connection changes locked while running");
+                require(obs_property_enabled(obs_properties_get(props, "audio_enabled")), "Microphone remains configurable while managed receiver runs");
+                require(mic_state() == "Microphone reception off", "Disabled microphone status");
+                settings = obs_source_get_settings(sources[0]);
+                obs_data_set_bool(settings, "audio_enabled", true); obs_source_update(sources[0], settings);
+                obs_data_release(settings); os_sleep_ms(100);
+                require(state().find("Waiting for phone") != std::string::npos, "Audio enable preserves running receiver");
+                require(mic_state() == "Waiting for camera video", "Idle source names the missing video before microphone audio");
+                settings = obs_source_get_settings(sources[0]);
+                obs_data_set_bool(settings, "audio_enabled", false); obs_source_update(sources[0], settings);
+                obs_data_release(settings); os_sleep_ms(100);
                 obs_property_button_clicked(obs_properties_get(props, "stop_receiver"), sources[0]);
                 obs_properties_destroy(props); wait_state("Stopped");
                 props = obs_source_properties(sources[0]);
@@ -287,15 +441,16 @@ int main(int argc, char **argv)
         if (argc == 4 && (std::string(argv[3]) == "--video" || std::string(argv[3]) == "--video-4k" || test_audio)) {
             const bool uhd = std::string(argv[3]) == "--video-4k";
             auto *settings = obs_data_create();
+            obs_data_set_bool(settings, "managed_receiver", false);
             obs_data_set_bool(settings, "live_video", true);
-            obs_data_set_bool(settings, "audio_enabled", test_audio);
+            obs_data_set_bool(settings, "audio_enabled", test_audio && !hot_audio);
             obs_data_set_string(settings, "au_pipe", "camsure-test-video");
             sources[0] = obs_source_create("camsure_camera", "Synthetic video probe", settings, nullptr);
             obs_data_release(settings);
             require(sources[0] != nullptr, "Video source creation");
             if (test_audio) obs_source_add_audio_capture_callback(sources[0], capture_audio, &audio_probe);
             if (test_audio) {
-                settings = obs_data_create(); obs_data_set_bool(settings, "live_video", true);
+                settings = obs_data_create(); obs_data_set_bool(settings, "managed_receiver", false); obs_data_set_bool(settings, "live_video", true);
                 obs_data_set_bool(settings, "audio_enabled", true);
                 obs_data_set_string(settings, "au_pipe", "camsure-test-isolated-audio");
                 sources[1] = obs_source_create("camsure_camera", "Isolated microphone source", settings, nullptr);
@@ -306,15 +461,58 @@ int main(int argc, char **argv)
             uint64_t last_pts = 0; unsigned frames = 0, empty_after_video = 0;
             bool rendered_video = false;
             bool resumed = false;
+            bool seen_nv12 = false;
             unsigned sync_samples = 0;
+            unsigned hot_phase = 0, off_blocks = 0, off_frames = 0, resumed_blocks = 0;
+            auto set_audio = [&](bool enabled) {
+                auto *props = obs_source_properties(sources[0]);
+                require(obs_property_enabled(obs_properties_get(props, "audio_enabled")), "Live microphone checkbox is enabled");
+                obs_properties_destroy(props);
+                auto *current = obs_source_get_settings(sources[0]);
+                obs_data_set_bool(current, "audio_enabled", enabled);
+                obs_source_update(sources[0], current); obs_data_release(current);
+            };
+            auto mic_state = [&] {
+                auto *props = obs_source_properties(sources[0]);
+                const std::string status = obs_property_description(obs_properties_get(props, "audio_status"));
+                obs_properties_destroy(props); return status;
+            };
             const uint64_t began = os_gettime_ns();
             while (os_gettime_ns() - began < 14'000'000'000ULL) {
+                const auto elapsed = double(os_gettime_ns() - began) / 1e9;
+                if (hot_audio) {
+                    if (hot_phase == 0 && elapsed > 1.2) { require(audio_probe.blocks == 0, "Disabled startup emits no microphone"); set_audio(true); ++hot_phase; }
+                    else if (hot_phase == 1 && elapsed > 2.2) {
+                        require(audio_probe.blocks > 20, "Late audio enable receives microphone");
+                        require(mic_state() == "Receiving audio", "Live microphone status follows submitted audio");
+                        set_audio(false); ++hot_phase;
+                    }
+                    else if (hot_phase == 2 && elapsed > 2.5) { off_blocks = audio_probe.blocks; off_frames = frames; ++hot_phase; }
+                    else if (hot_phase == 3 && elapsed > 2.9) {
+                        require(audio_probe.blocks == off_blocks, "Disabled reception emits no new audio after in-flight tail");
+                        require(mic_state() == "Microphone reception off", "Microphone status clears after disabling reception");
+                        require(frames > off_frames + 3, "Video continues while microphone is off");
+                        resumed_blocks = audio_probe.blocks; set_audio(true); ++hot_phase;
+                    } else if (hot_phase == 4 && elapsed > 3.8) {
+                        require(audio_probe.blocks > resumed_blocks + 10, "Microphone resumes without restarting video"); ++hot_phase;
+                    } else if (hot_phase == 5 && elapsed > 6.5) { set_audio(false); ++hot_phase; }
+                    else if (hot_phase == 6 && elapsed > 6.8) { off_blocks = audio_probe.blocks; off_frames = frames; ++hot_phase; }
+                    else if (hot_phase == 7 && elapsed > 7.2) {
+                        require(audio_probe.blocks == off_blocks && frames > off_frames + 3, "Second microphone pause isolates video");
+                        resumed_blocks = audio_probe.blocks; set_audio(true); ++hot_phase;
+                    } else if (hot_phase == 8 && elapsed > 8.2) {
+                        require(audio_probe.blocks > resumed_blocks + 10, "Second microphone resume"); ++hot_phase;
+                    }
+                }
                 auto *frame = obs_source_get_frame(sources[0]);
                 if (frame) {
                     if (empty_after_video) resumed = true;
-                    require(frame->format == VIDEO_FORMAT_I420 && frame->width == (uhd ? 3840u : 1920u) && frame->height == (uhd ? 2160u : 1080u), "Decoded OBS dimensions/format");
-                    require(frame->data[0][frame->linesize[0] * 10 + 10] >= 70 && frame->data[0][frame->linesize[0] * 10 + 10] <= 95, "Decoded OBS luma");
-                    if (frame->timestamp != last_pts) { last_pts = frame->timestamp; ++frames; }
+                    verify_obs_frame_pixels(frame, uhd ? 3840u : 1920u, uhd ? 2160u : 1080u);
+                    if (frame->format == VIDEO_FORMAT_NV12) seen_nv12 = true;
+                    if (frame->timestamp != last_pts) {
+                        if (hot_audio && last_pts && elapsed < 4.0) require(frame->timestamp > last_pts, "Microphone toggle preserves monotonic video clock");
+                        last_pts = frame->timestamp; ++frames;
+                    }
                     const auto audio_timestamp = audio_probe.timestamp.load();
                     const auto timestamp_distance = audio_timestamp > frame->timestamp ? audio_timestamp - frame->timestamp : frame->timestamp - audio_timestamp;
                     if (test_audio && audio_timestamp && timestamp_distance < 120000000ULL) ++sync_samples;
@@ -334,10 +532,18 @@ int main(int argc, char **argv)
             require(frames >= 100, "Too few actual decoded frames reached OBS");
             require(empty_after_video > 0, "Stopped stream did not clear OBS output");
             require(resumed, "Video did not resume after stop");
+            if (hot_audio) {
+                require(hot_phase == 9, "All live audio transitions completed");
+                for (unsigned i = 0; i < 20; ++i) { set_audio((i & 1) == 0); os_sleep_ms(20); }
+                std::puts("PASS: disabled startup, late enable, two audio pause/resume cycles, silent off intervals, continuous monotonic video and rapid toggles.");
+            }
             if (test_audio) {
                 require(audio_probe.blocks > 300 && audio_probe.tone > 200 && audio_probe.silence > 20, "Audio PCM/mute output missing");
                 require(sync_samples > 50, "Too few audio/video timestamps share the playback timeline");
-                require(audio_probe.adjusted > 1, "Capture sample-clock drift was not corrected");
+                // Hot toggles intentionally reset the audio converter before its
+                // slow rate estimator settles. The uninterrupted A/V run owns
+                // drift qualification; both runs still require shared timestamps.
+                if (!hot_audio) require(audio_probe.adjusted > 1, "Capture sample-clock drift was not corrected");
                 require(isolated_audio_probe.blocks == 0, "Audio leaked into an unrelated source");
                 std::printf("PASS: OBS captured audio blocks=%u tone=%u silence=%u drift-adjusted=%u shared-timeline-samples=%u isolated-source-blocks=%u\n", audio_probe.blocks.load(), audio_probe.tone.load(), audio_probe.silence.load(), audio_probe.adjusted.load(), sync_samples, isolated_audio_probe.blocks.load());
                 obs_source_remove_audio_capture_callback(sources[0], capture_audio, &audio_probe);
@@ -346,11 +552,15 @@ int main(int argc, char **argv)
             }
             obs_source_release(sources[0]); sources[0] = nullptr; drain_destruction();
             for (unsigned i = 0; i < 10; ++i) {
-                settings = obs_data_create(); obs_data_set_bool(settings, "live_video", true);
+                settings = obs_data_create(); obs_data_set_bool(settings, "managed_receiver", false); obs_data_set_bool(settings, "live_video", true);
                 obs_data_set_bool(settings, "audio_enabled", test_audio);
                 obs_data_set_string(settings, "au_pipe", "camsure-test-idle");
                 auto *idle = obs_source_create("camsure_camera", "Idle video", settings, nullptr);
                 obs_data_release(settings); os_sleep_ms(25);
+                if (hot_audio && !(i & 1)) {
+                    settings = obs_source_get_settings(idle); obs_data_set_bool(settings, "audio_enabled", false);
+                    obs_source_update(idle, settings); obs_data_release(settings); os_sleep_ms(50);
+                }
                 HANDLE partial = INVALID_HANDLE_VALUE;
                 HANDLE partial_audio = INVALID_HANDLE_VALUE;
                 if (i & 1) {
@@ -371,12 +581,126 @@ int main(int argc, char **argv)
                 if (partial != INVALID_HANDLE_VALUE) CloseHandle(partial);
                 if (partial_audio != INVALID_HANDLE_VALUE) CloseHandle(partial_audio);
             }
-            std::printf("PASS: synthetic RTP -> AU pipe -> native decoder -> OBS I420/GPU, %u distinct frames; stop cleared output, restart, idle/partial-read removal x10, shutdown\n", frames);
+            std::printf("PASS: synthetic RTP -> AU pipe -> native decoder -> OBS %s/GPU, %u distinct frames; stop cleared output, restart, idle/partial-read removal x10, shutdown\n", seen_nv12 ? "NV12" : "I420", frames);
             obs_shutdown(); return 0;
+        }
+        if (argc == 5 && std::string(argv[3]) == "--video-4cam") {
+            struct AuRecord { uint32_t flags = 0; int64_t pts = 0; std::vector<uint8_t> cfg, ann; };
+            std::ifstream in(argv[4], std::ios::binary);
+            require(in.good(), "Could not open 4cam fixture file");
+            std::vector<AuRecord> records;
+            while (in.peek() != std::char_traits<char>::eof()) {
+                uint8_t hdr[48]{};
+                if (!in.read(reinterpret_cast<char *>(hdr), sizeof(hdr))) break;
+                uint32_t magic = 0, ver = 0, sz = 0, cfg_sz = 0, flags = 0;
+                int64_t pts = 0;
+                std::memcpy(&magic, hdr + 0, 4); std::memcpy(&ver, hdr + 4, 4);
+                std::memcpy(&sz, hdr + 8, 4); std::memcpy(&cfg_sz, hdr + 12, 4);
+                std::memcpy(&flags, hdr + 16, 4); std::memcpy(&pts, hdr + 32, 8);
+                require(magic == 0x55415343u && ver == 1 && sz > 0 && sz <= 2 * 1024 * 1024 && cfg_sz <= 65536, "Invalid 4cam fixture record");
+                AuRecord rec; rec.flags = flags; rec.pts = pts;
+                rec.cfg.resize(cfg_sz); rec.ann.resize(sz);
+                require(in.read(reinterpret_cast<char *>(rec.cfg.data()), static_cast<std::streamsize>(cfg_sz)) &&
+                        in.read(reinterpret_cast<char *>(rec.ann.data()), static_cast<std::streamsize>(sz)), "Truncated 4cam fixture");
+                records.push_back(std::move(rec));
+            }
+            require(records.size() >= 30, "Fixture has too few AUs for 4cam test");
+            for (size_t i = 0; i < 4; ++i) {
+                auto *settings = obs_data_create();
+                obs_data_set_bool(settings, "managed_receiver", false);
+                obs_data_set_bool(settings, "live_video", true);
+                obs_data_set_bool(settings, "audio_enabled", false);
+                obs_data_set_string(settings, "au_pipe", ("camsure-4cam-" + std::to_string(i)).c_str());
+                sources[i] = obs_source_create("camsure_camera", ("Cam4-" + std::to_string(i)).c_str(), settings, nullptr);
+                obs_data_release(settings);
+                require(sources[i] != nullptr, "4cam source creation failed");
+            }
+            auto write_all = [](HANDLE pipe, const void *data, size_t size) {
+                const auto *p = static_cast<const uint8_t *>(data);
+                size_t sent = 0;
+                while (sent < size) {
+                    DWORD chunk = 0;
+                    if (!WriteFile(pipe, p + sent, static_cast<DWORD>(size - sent), &chunk, nullptr) || chunk == 0) return false;
+                    sent += chunk;
+                }
+                return true;
+            };
+            std::array<std::string, 4> feeder_errors;
+            std::vector<std::thread> feeders;
+            for (size_t i = 0; i < 4; ++i) {
+                feeders.emplace_back([&, i] {
+                    try {
+                        HANDLE pipe = INVALID_HANDLE_VALUE;
+                        const std::string pipe_path = "\\\\.\\pipe\\camsure-4cam-" + std::to_string(i);
+                        for (int attempt = 0; attempt < 250; ++attempt) {
+                            pipe = CreateFileA(pipe_path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+                            if (pipe != INVALID_HANDLE_VALUE) break;
+                            os_sleep_ms(10);
+                        }
+                        if (pipe == INVALID_HANDLE_VALUE) throw std::runtime_error("4cam pipe connect timeout");
+                        for (unsigned pass = 0; pass < 3; ++pass) {
+                            const uint64_t sid = 100 + i * 10 + pass;
+                            for (size_t idx = 0; idx < records.size(); ++idx) {
+                                const auto &rec = records[idx];
+                                LARGE_INTEGER now{}; QueryPerformanceCounter(&now);
+                                uint8_t hdr[48]{};
+                                const uint32_t magic = 0x55415343u, ver = 1, sz = static_cast<uint32_t>(rec.ann.size()), cfg_sz = static_cast<uint32_t>(rec.cfg.size());
+                                const uint32_t fl = (rec.flags & 1u) | (idx == 0 ? 2u : 0u);
+                                const int64_t pts = rec.pts + static_cast<int64_t>(pass) * 2'000'000;
+                                const int64_t qpc_val = now.QuadPart;
+                                std::memcpy(hdr + 0, &magic, 4); std::memcpy(hdr + 4, &ver, 4);
+                                std::memcpy(hdr + 8, &sz, 4); std::memcpy(hdr + 12, &cfg_sz, 4);
+                                std::memcpy(hdr + 16, &fl, 4);
+                                std::memcpy(hdr + 24, &sid, 8); std::memcpy(hdr + 32, &pts, 8); std::memcpy(hdr + 40, &qpc_val, 8);
+                                if (!write_all(pipe, hdr, sizeof(hdr)) ||
+                                    !write_all(pipe, rec.cfg.data(), rec.cfg.size()) ||
+                                    !write_all(pipe, rec.ann.data(), rec.ann.size())) {
+                                    CloseHandle(pipe);
+                                    throw std::runtime_error("4cam pipe write failed");
+                                }
+                                os_sleep_ms(12);
+                            }
+                        }
+                        CloseHandle(pipe);
+                    } catch (const std::exception &err) {
+                        feeder_errors[i] = err.what();
+                    }
+                });
+            }
+            std::array<unsigned, 4> counts{};
+            std::array<uint64_t, 4> last_ts{};
+            bool saw_nv12 = false;
+            const auto start_4cam = GetTickCount64();
+            while (GetTickCount64() - start_4cam < 15000) {
+                bool got_any = false;
+                for (size_t i = 0; i < 4; ++i) {
+                    if (auto *frame = obs_source_get_frame(sources[i])) {
+                        got_any = true;
+                        verify_obs_frame_pixels(frame, 1920u, 1080u);
+                        if (frame->format == VIDEO_FORMAT_NV12) saw_nv12 = true;
+                        if (frame->timestamp != last_ts[i]) { last_ts[i] = frame->timestamp; ++counts[i]; }
+                        obs_source_release_frame(sources[i], frame);
+                    }
+                }
+                if (counts[0] >= 40 && counts[1] >= 40 && counts[2] >= 40 && counts[3] >= 40) break;
+                if (!got_any) os_sleep_ms(5);
+            }
+            for (auto &t : feeders) t.join();
+            for (size_t i = 0; i < 4; ++i) {
+                if (!feeder_errors[i].empty()) throw std::runtime_error("4cam feeder " + std::to_string(i) + ": " + feeder_errors[i]);
+                if (counts[i] < 30) throw std::runtime_error("4cam source " + std::to_string(i) + " received only " + std::to_string(counts[i]) + " frames");
+            }
+            for (auto *&source : sources) { obs_source_release(source); source = nullptr; }
+            drain_destruction();
+            obs_shutdown(); started = false;
+            std::printf("PASS: 4 concurrent 1080p live OBS sources (%s) frames=[%u,%u,%u,%u] and clean shutdown\n",
+                saw_nv12 ? "NV12" : "I420", counts[0], counts[1], counts[2], counts[3]);
+            return 0;
         }
 		const char *names[] = {"Pulpit", "Wide", "Keyboard", "Drums"};
 		for (size_t i = 0; i < sources.size(); ++i) {
 			auto *settings = obs_data_create();
+            obs_data_set_bool(settings, "managed_receiver", false);
 			obs_data_set_string(settings, "friendly_name", names[i]);
 			sources[i] = obs_source_create("camsure_camera", names[i], settings, nullptr);
 			obs_data_release(settings);
@@ -434,7 +758,10 @@ int main(int argc, char **argv)
 		require(fingerprint(sources[0]) == before[0] && fingerprint(sources[3]) == before[3],
 			"Delete CAM 2 disrupted survivors");
 		require(fingerprint(sources[2]) == edited_keys, "Delete CAM 2 disrupted CAM 3");
-		sources[1] = obs_source_create("camsure_camera", "Wide Again", nullptr, nullptr);
+		auto *diagnostic_settings = obs_data_create();
+        obs_data_set_bool(diagnostic_settings, "managed_receiver", false);
+        sources[1] = obs_source_create("camsure_camera", "Wide Again", diagnostic_settings, nullptr);
+        obs_data_release(diagnostic_settings);
 		require(sources[1] && fingerprint(sources[1]) != before[1], "CAM 2 recreation failed");
 		saved = obs_data_array_create();
 		for (auto *source : sources) {

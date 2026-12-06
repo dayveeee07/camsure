@@ -1,0 +1,17 @@
+obs-running-blocked PASS (exit 7)
+wrong-location-blocked PASS (exit 7)
+fresh-install PASS (exit 0)
+Payload hashes PASS (210 files)
+PASS: host broadcast discovery, two receiver replies, selected reply address, nonce, peer rejection and socket teardown/rebind. No physical USB claim.
+PASS: simulated USB selection/ambiguity/subnet, peer isolation, host bind, LAN defaults, generation/discontinuity, retired SSRC and 100ms expiry. No physical USB claim.
+PASS: PCM real pipe, jitter reordering, duplicate/late/stale discard, epoch reset and cancellation.
+PASS: zoom wire fixture, malformed/NaN rejection, real TCP + duplex IPC, ACK/rejection, two-source isolation, disconnect/reconnect without replay, stale nonce and partial-frame cleanup.
+PASS: wireless slot nonce/identity, exclusive claim, RTP/PCM peer/SSRC filtering, renew/release/expiry, malformed packets and automatic CLI.
+PASS: real automatic receiver allocates a UDP port and answers correlated status/claim/busy/renew/release exchanges; timed cleanup.
+PASS: PCM exact PTS/epoch, owned storage, wrong-source/truncated/flag rejection.
+PASS: exact PTS, owned AU, cached SPS/PPS, FU-A, sequence loss/discontinuity, stream restart isolation.
+upgrade PASS (exit 0)
+Payload hashes PASS (210 files)
+OBS-running uninstall block PASS
+Uninstall and unrelated-file preservation PASS
+Installer acceptance PASS; production install and new-PC real camera test remain separate.

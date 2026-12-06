@@ -55,27 +55,35 @@ VideoSession::VideoSession(obs_source_t *s, std::string name, std::shared_ptr<St
  worker = std::thread([this] { run(); });
 }
 VideoSession::~VideoSession() { stop.store(true); if (worker.joinable()) worker.join(); }
-void VideoSession::present()
+uint64_t VideoSession::present()
 {
  if (clear_output.exchange(false)) { last_presented.store(0); obs_source_output_video(source, nullptr); }
  std::optional<PendingFrame> pending;
  { std::lock_guard<std::mutex> lock(frame_mutex); pending.swap(latest); }
- if (!pending) return;
+ if (!pending) return 0;
  const double age = milliseconds(qpc() - pending->available_qpc);
  max_frame_age.store(std::max(max_frame_age.load(), age));
- if (age > 100) { ++stale; return; }
+ if (age > 100) { ++stale; return 0; }
  auto &frame = pending->frame;
  obs_source_frame output{};
- output.format = VIDEO_FORMAT_I420; output.width = frame.width; output.height = frame.height;
- output.data[0] = frame.pixels.data(); output.data[1] = frame.pixels.data() + size_t(frame.stride) * frame.height;
- output.data[2] = output.data[1] + size_t(frame.stride) * frame.height / 4;
- output.linesize[0] = frame.stride; output.linesize[1] = output.linesize[2] = frame.stride / 2; output.timestamp = pending->obs_timestamp;
+ output.width = frame.width; output.height = frame.height;
+ if (frame.format == PixelFormat::NV12) {
+  output.format = VIDEO_FORMAT_NV12;
+  output.data[0] = frame.data[0]; output.data[1] = frame.data[1];
+  output.linesize[0] = frame.linesize[0]; output.linesize[1] = frame.linesize[1];
+ } else {
+  output.format = VIDEO_FORMAT_I420;
+  output.data[0] = frame.data[0]; output.data[1] = frame.data[1]; output.data[2] = frame.data[2];
+  output.linesize[0] = frame.linesize[0]; output.linesize[1] = frame.linesize[1]; output.linesize[2] = frame.linesize[2];
+ }
+ output.timestamp = pending->obs_timestamp;
  video_format_get_parameters(frame.bt601 ? VIDEO_CS_601 : VIDEO_CS_709, frame.full_range ? VIDEO_RANGE_FULL : VIDEO_RANGE_PARTIAL, output.color_matrix, output.color_range_min, output.color_range_max);
  output.full_range = frame.full_range;
  const int64_t before = qpc();
  obs_source_output_video(source, &output); // libobs copies planes synchronously
  last_presented.store(os_gettime_ns());
  ++submitted; max_output_ms.store(std::max(max_output_ms.load(), milliseconds(qpc() - before)));
+ return pending->session;
 }
 void VideoSession::run() noexcept
 {
@@ -85,7 +93,7 @@ void VideoSession::run() noexcept
  const int64_t began = qpc(); int64_t report = began;
  try {
   auto decoder = make_h264_decoder();
-  std::string reported_backend;
+  std::string reported_backend, reported_format;
   while (!stop.load()) {
    const std::string path = "\\\\.\\pipe\\" + pipe_name;
    Handle pipe(CreateNamedPipeA(path.c_str(), PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
@@ -136,9 +144,11 @@ void VideoSession::run() noexcept
      if (pending_inputs.size() >= 16) throw std::runtime_error("Decoder retained too many inputs");
      pending_inputs.emplace_back(unit.presentation_time_us, submit_time);
      decoder->submit(unit, [&](DecodedVideoFrame frame) {
-      if (reported_backend != decoder->backend()) {
+      const char *fmt = frame.format == PixelFormat::NV12 ? "NV12" : "I420";
+      if (reported_backend != decoder->backend() || reported_format != fmt) {
        reported_backend = decoder->backend();
-       blog(LOG_INFO, "[CamSure] Decoder backend=%s pipe=%s", reported_backend.c_str(), pipe_name.c_str());
+       reported_format = fmt;
+       blog(LOG_INFO, "[CamSure] Decoder backend=%s format=%s pipe=%s", reported_backend.c_str(), reported_format.c_str(), pipe_name.c_str());
       }
       ++decoded;
       const int64_t available = qpc();
@@ -154,13 +164,14 @@ void VideoSession::run() noexcept
       if (!timestamp) { ++drops; return; }
       std::lock_guard<std::mutex> lock(frame_mutex);
       if (latest) ++replaced;
-      latest = PendingFrame{std::move(frame), timestamp, available};
+      latest = PendingFrame{std::move(frame), timestamp, available, unit.session_id};
      });
     } catch (const std::exception &error) {
      ++errors; decoder->reset(); ++resets; waiting = true; pending_inputs.clear();
      if (errors < 5 || errors % 100 == 0) blog(LOG_WARNING, "[CamSure] Decode recovery: %s", error.what());
     }
-    if (milliseconds(qpc() - report) >= 1000) {
+    const double report_interval_ms = milliseconds(qpc() - began) < 10000.0 ? 1000.0 : 10000.0;
+    if (milliseconds(qpc() - report) >= report_interval_ms) {
      const double seconds = milliseconds(qpc() - began) / 1000;
      size_t depth = 0; { std::lock_guard<std::mutex> lock(frame_mutex); depth = latest ? 1 : 0; }
      blog(LOG_INFO, "[CamSure] Video pipe=%s input=%llu decoded=%llu submitted=%llu AU-dropped=%llu frame-replaced=%llu frame-stale=%llu resets=%llu errors=%llu input-fps=%.2f decoded-fps=%.2f resolution=%ux%u AU-age-max=%.2fms submit-to-decoded-max=%.2fms decoded-to-tick-max=%.2fms output-copy-max=%.2fms AU-inflight=1 decoded-depth=%zu/1 OBS-unbuffered=1",

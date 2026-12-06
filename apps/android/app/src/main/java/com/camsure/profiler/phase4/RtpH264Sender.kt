@@ -5,13 +5,16 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.SocketTimeoutException
 import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToLong
 
 data class FixedReceiverEndpoint(
     val address: InetAddress,
-    val port: Int = DEFAULT_PORT
+    val port: Int = DEFAULT_PORT,
+    val network: android.net.Network? = null
 ) {
     val display: String
         get() = (address.hostAddress ?: "unknown") + ":" + port
@@ -67,7 +70,15 @@ data class RtpH264TransportSnapshot(
     val inFlightStaleDrops: Long,
     val currentSenderFps: Double,
     val currentRtpBitrateBps: Double,
-    val senderTiming: String = ""
+    val senderTiming: String = "",
+    val keyframeRequestsReceived: Long = 0L,
+    val keyframeRequestsApplied: Long = 0L,
+    val nackRequestsReceived: Long = 0L,
+    val packetsRetransmitted: Long = 0L,
+    val receiverLossPermille: Int = 0,
+    val receiverJitterUs: Long = 0L,
+    val peerSupportsModernFeedback: Boolean = false,
+    val slowSocketSends: Long = 0L
 )
 
 /** RTP/UDP experiment sender, owned by exactly one camera/encoder run. */
@@ -76,15 +87,20 @@ class RtpH264Sender(
     private val usbLink: UsbNetworkLink? = null,
     width: Int = 1280,
     height: Int = 720,
-    private val onLinkLost: () -> Unit = {}
+    private val wirelessSlot: WirelessSlotIdentity? = null,
+    private val onKeyframeRequested: () -> Unit = {},
+    private val onLinkLost: (String) -> Unit = {}
 ) : AutoCloseable {
     private val policy = SenderPolicy.forSize(width, height)
-    internal val queue = BoundedAccessUnitQueue(maxQueuedBytes = policy.queuedBytes,
-        maxAccessUnitBytes = policy.accessUnitBytes, maxQueuedUnits = if (usbLink == null) 24 else 4,
-        maxQueueAgeMs = if (usbLink == null) 500 else 100)
+    internal val queue = BoundedAccessUnitQueue(
+        maxQueuedBytes = policy.queuedBytes,
+        maxAccessUnitBytes = policy.accessUnitBytes,
+        maxQueuedUnits = if (usbLink == null) 24 else 4,
+        maxQueueAgeMs = if (usbLink == null) 500 else 100
+    )
     @Volatile private var effectiveSendBufferBytes = 0
     private var nextLinkCheckNs = 0L
-    @Volatile private var linkState = if (usbLink == null) "not_applicable" else "checking"
+    @Volatile private var linkState = if (wirelessSlot != null || usbLink != null) "checking" else "not_applicable"
     private val secureRandom = SecureRandom()
     private val ssrc = secureRandom.nextInt().toLong() and UINT32_MASK
     val streamIdentity: Long get() = ssrc
@@ -92,6 +108,16 @@ class RtpH264Sender(
     private val packetCount = AtomicLong()
     private val sentByteCount = AtomicLong()
     private val usbPacketPacer = if (usbLink == null) null else UsbPacketPacer(burstPackets = policy.burstPackets)
+    private val wifiPacketPacer = if (usbLink == null) UsbPacketPacer(burstPackets = policy.wifiBurstPackets) else null
+    private val retransmissionBuffer = if (usbLink == null) RtpRetransmissionBuffer() else null
+    private val pendingNackLock = Any()
+    private val pendingNacks = ArrayDeque<Int>(64)
+    private val nackRequestsReceivedCount = AtomicLong()
+    private val packetsRetransmittedCount = AtomicLong()
+    private val receiverLossPermilleValue = AtomicInteger()
+    private val receiverJitterUsValue = AtomicLong()
+    @Volatile private var peerSupportsModernFeedbackFlag = false
+    val peerSupportsModernFeedback: Boolean get() = peerSupportsModernFeedbackFlag
     private var rateSampleAtNs = android.os.SystemClock.elapsedRealtimeNanos()
     private var rateSampleUnits = 0L
     private var rateSampleBytes = 0L
@@ -106,6 +132,10 @@ class RtpH264Sender(
     private val maxDequeuedAgeNs = AtomicLong()
     private val maxInterPacketGapNs = AtomicLong()
     private var previousSendEndNs = 0L
+    private val keyframeLimiter = KeyframeRequestLimiter()
+    private val keyframeRequestsReceivedCount = AtomicLong()
+    private val keyframeRequestsAppliedCount = AtomicLong()
+    @Volatile private var feedbackWorker: Thread? = null
     private class StaleUsbAccessUnit : Exception()
     private var sendingQueuedAtNs = 0L
     private val malformedUnitCount = AtomicLong()
@@ -113,6 +143,7 @@ class RtpH264Sender(
     private val lock = Any()
     private var codecConfiguration: CodecConfiguration? = null
     @Volatile private var socket: DatagramSocket? = null
+    @Volatile private var slotLease: WirelessSlotLease? = null
     private var timestampOriginPtsUs: Long? = null
     private val timestampBase = secureRandom.nextInt().toLong() and UINT32_MASK
     @Volatile private var state = "starting"
@@ -128,7 +159,7 @@ class RtpH264Sender(
                 queue.abort()
                 socket?.close() // releases a worker blocked in send, independently of that worker
                 worker.interrupt()
-                onLinkLost()
+                onLinkLost("USB connection lost; select the link and start a fresh stream.")
                 break
             }
             try { Thread.sleep(100) } catch (_: InterruptedException) { break }
@@ -178,7 +209,15 @@ class RtpH264Sender(
             inFlightStaleDrops = inFlightStaleCount.get(),
             currentSenderFps = rates.first,
             currentRtpBitrateBps = rates.second,
-            senderTiming = "maxSocketSendUs=${maxSocketSendNs.get() / 1000}; socketSendsOver10ms=${slowSocketSends.get()}; maxAuWorkUs=${maxAuWorkNs.get() / 1000}; maxDequeuedAgeUs=${maxDequeuedAgeNs.get() / 1000}; maxInterPacketGapUs=${maxInterPacketGapNs.get() / 1000}"
+            senderTiming = "maxSocketSendUs=${maxSocketSendNs.get() / 1000}; socketSendsOver10ms=${slowSocketSends.get()}; maxAuWorkUs=${maxAuWorkNs.get() / 1000}; maxDequeuedAgeUs=${maxDequeuedAgeNs.get() / 1000}; maxInterPacketGapUs=${maxInterPacketGapNs.get() / 1000}",
+            keyframeRequestsReceived = keyframeRequestsReceivedCount.get(),
+            keyframeRequestsApplied = keyframeRequestsAppliedCount.get(),
+            nackRequestsReceived = nackRequestsReceivedCount.get(),
+            packetsRetransmitted = packetsRetransmittedCount.get(),
+            receiverLossPermille = receiverLossPermilleValue.get(),
+            receiverJitterUs = receiverJitterUsValue.get(),
+            peerSupportsModernFeedback = peerSupportsModernFeedbackFlag,
+            slowSocketSends = slowSocketSends.get()
         )
     }
 
@@ -191,10 +230,17 @@ class RtpH264Sender(
         if (disposed) return
         disposed = true
         queue.abort()
+        slotLease?.close()
         try { socket?.close() } catch (_: Exception) {}
         worker.interrupt()
+        feedbackWorker?.interrupt()
         linkMonitor?.interrupt()
         joinWorker(500)
+        feedbackWorker?.let { fb ->
+            if (Thread.currentThread() !== fb) {
+                try { fb.join(500) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+            }
+        }
         if (Thread.currentThread() !== linkMonitor) {
             try { linkMonitor?.join(500) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
         }
@@ -218,20 +264,56 @@ class RtpH264Sender(
 
     private fun sendLoop() {
         val packetBytes = ByteArray(MAX_RTP_PACKET_BYTES)
+        val retransmitBytes = ByteArray(MAX_RTP_PACKET_BYTES)
         try {
+            if (wirelessSlot != null) {
+                var hadVideo = false
+                val lease = WirelessSlotLease(endpoint, wirelessSlot, ssrc, onVideoStatus = { fresh ->
+                    if (!disposed) {
+                        if (fresh == true) hadVideo = true
+                        linkState = when (fresh) {
+                            true -> "live"
+                            false -> if (hadVideo) "reconnecting" else "sending"
+                            null -> "legacy_sending"
+                        }
+                    }
+                }) {
+                    if (!disposed) {
+                        linkState = "slot_lost"
+                        queue.abort(); socket?.close()
+                        onLinkLost("Wireless connection lost. Waiting for the saved OBS slot.")
+                    }
+                }
+                slotLease = lease
+                lease.acquire()
+                linkState = "sending"
+            }
+            if (disposed) return
             socket = if (usbLink == null) DatagramSocket() else DatagramSocket(null)
+            if (usbLink == null) {
+                endpoint.network?.bindSocket(socket!!)
+                socket!!.sendBufferSize = policy.wifiSendBufferBytes
+                try { socket!!.trafficClass = 0x80 } catch (_: Exception) {}
+            }
             if (usbLink != null) {
                 check(usbLink.hasExclusivePeerRoute(endpoint.address)) { "Selected USB link/peer is unavailable" }
                 socket!!.sendBufferSize = 64 * 1024
                 socket!!.bind(InetSocketAddress(usbLink.address, 0))
                 socket!!.connect(endpoint.address, endpoint.port)
             }
+            socket!!.soTimeout = 250
             effectiveSendBufferBytes = socket!!.sendBufferSize
+            feedbackWorker = Thread({ feedbackLoop(socket!!) }, "camsure-rtp-kf-feedback").apply {
+                isDaemon = true
+                start()
+            }
             if (usbLink != null) linkState = "up"
             state = "streaming"
             while (!disposed) {
                 checkUsbLink()
-                val unit = queue.poll(100)
+                processPendingNacks(retransmitBytes)
+                val unit = queue.poll(25)
+                processPendingNacks(retransmitBytes)
                 if (unit == null) {
                     if (queue.isClosedAndEmpty()) break
                     continue
@@ -241,7 +323,7 @@ class RtpH264Sender(
                     maxDequeuedAgeNs.updateAndGet { old -> maxOf(old, workBeganNs - it.queuedAtNs) }
                     try {
                         sendingQueuedAtNs = it.queuedAtNs
-                        sendAccessUnit(it, packetBytes)
+                        sendAccessUnit(it, packetBytes, retransmitBytes)
                         state = "streaming"
                     } catch (_: StaleUsbAccessUnit) {
                         inFlightStaleCount.incrementAndGet()
@@ -264,16 +346,95 @@ class RtpH264Sender(
                 sendFailureCount.incrementAndGet()
                 queue.abort()
                 linkState = "lost_or_failed"
-                onLinkLost()
+                onLinkLost(error.message ?: "Connection lost or send failed; start a fresh stream.")
             }
         } finally {
+            slotLease?.close(); slotLease = null
             try { socket?.close() } catch (_: Exception) {}
+            feedbackWorker?.interrupt()
+            feedbackWorker?.let { fb ->
+                if (Thread.currentThread() !== fb) {
+                    try { fb.join(500) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+                }
+            }
+            feedbackWorker = null
             socket = null
             if (disposed) state = "stopped"
         }
     }
 
-    private fun sendAccessUnit(unit: EncodedAccessUnit, packetBytes: ByteArray) {
+    private fun feedbackLoop(activeSocket: DatagramSocket) {
+        val buffer = ByteArray(64)
+        val packet = DatagramPacket(buffer, buffer.size)
+        while (!disposed && !activeSocket.isClosed) {
+            try {
+                packet.length = buffer.size
+                activeSocket.receive(packet)
+                if (packet.address != endpoint.address || packet.port != endpoint.port) continue
+                val kfRequest = KeyframeFeedbackProtocol.decode(buffer, packet.length)
+                if (kfRequest != null) {
+                    if (kfRequest.ssrc != ssrc) continue
+                    keyframeRequestsReceivedCount.incrementAndGet()
+                    if (keyframeLimiter.allow(android.os.SystemClock.elapsedRealtimeNanos())) {
+                        keyframeRequestsAppliedCount.incrementAndGet()
+                        onKeyframeRequested()
+                    }
+                    continue
+                }
+                val nack = NackFeedbackProtocol.decode(buffer, packet.length) ?: continue
+                if (nack.ssrc != ssrc) continue
+                peerSupportsModernFeedbackFlag = true
+                receiverLossPermilleValue.set(nack.lossPermille)
+                receiverJitterUsValue.set(nack.jitterUs)
+                if (nack.missingSequences.isNotEmpty()) {
+                    nackRequestsReceivedCount.incrementAndGet()
+                    enqueueNacks(nack.missingSequences)
+                    queue.wakeup()
+                }
+            } catch (_: SocketTimeoutException) {
+                // Periodic wakeup to check disposed state.
+            } catch (_: Exception) {
+                if (disposed || activeSocket.isClosed) break
+            }
+        }
+    }
+
+    private fun enqueueNacks(sequences: IntArray) {
+        synchronized(pendingNackLock) {
+            for (seq in sequences) {
+                val masked = seq and 0xffff
+                if (!pendingNacks.contains(masked)) {
+                    if (pendingNacks.size >= 64) pendingNacks.removeFirst()
+                    pendingNacks.addLast(masked)
+                }
+            }
+        }
+    }
+
+    private fun processPendingNacks(retransmitBytes: ByteArray) {
+        val activeSocket = socket ?: return
+        val buffer = retransmissionBuffer ?: return
+        while (!disposed) {
+            val seq = synchronized(pendingNackLock) {
+                if (pendingNacks.isEmpty()) null else pendingNacks.removeFirst()
+            } ?: break
+            val nowNs = android.os.SystemClock.elapsedRealtimeNanos()
+            val length = buffer.copyForRetransmit(seq, nowNs, retransmitBytes)
+            if (length <= 0) continue
+            wifiPacketPacer?.beforePacket()
+            try {
+                activeSocket.send(DatagramPacket(retransmitBytes, length, endpoint.address, endpoint.port))
+                packetsRetransmittedCount.incrementAndGet()
+                packetCount.incrementAndGet()
+                sentByteCount.addAndGet(length.toLong())
+            } catch (_: Exception) {
+                sendFailureCount.incrementAndGet()
+                break
+            }
+        }
+    }
+
+    private fun sendAccessUnit(unit: EncodedAccessUnit, packetBytes: ByteArray, retransmitBytes: ByteArray) {
         val nals = H264NalUnits.ranges(unit.bytes, unit.size)
         if (nals.isEmpty()) {
             malformedUnitCount.incrementAndGet()
@@ -320,6 +481,7 @@ class RtpH264Sender(
             packetizeNal(
                 source = nal,
                 packetBytes = packetBytes,
+                retransmitBytes = retransmitBytes,
                 ptsUs = unit.presentationTimeUs,
                 rtpTimestamp = timestamp,
                 codecFlags = unit.mediaCodecFlags,
@@ -334,6 +496,7 @@ class RtpH264Sender(
     private fun packetizeNal(
         source: NalSource,
         packetBytes: ByteArray,
+        retransmitBytes: ByteArray,
         ptsUs: Long,
         rtpTimestamp: Long,
         codecFlags: Int,
@@ -355,7 +518,9 @@ class RtpH264Sender(
         val fragmentCapacity = payloadCapacity - 2
         var consumed = 1
         var first = true
+        var fragmentsSent = 0
         while (consumed < source.length) {
+            if (fragmentsSent > 0 && fragmentsSent % 8 == 0) processPendingNacks(retransmitBytes)
             val fragmentLength = minOf(fragmentCapacity, source.length - consumed)
             val last = consumed + fragmentLength == source.length
             packetBytes[RTP_HEADER_BYTES] = fuIndicator.toByte()
@@ -381,6 +546,7 @@ class RtpH264Sender(
             )
             consumed += fragmentLength
             first = false
+            fragmentsSent++
         }
     }
 
@@ -395,7 +561,7 @@ class RtpH264Sender(
         extensionFlags: Int,
         marker: Boolean
     ) {
-        usbPacketPacer?.beforePacket()
+        (usbPacketPacer ?: wifiPacketPacer)?.beforePacket()
         checkUsbLink()
         if (usbLink != null && android.os.SystemClock.elapsedRealtimeNanos() - sendingQueuedAtNs > 100_000_000L) throw StaleUsbAccessUnit()
         packetBytes[0] = RTP_VERSION_AND_EXTENSION.toByte()
@@ -425,10 +591,12 @@ class RtpH264Sender(
             )
         }
         try {
-            val datagram = DatagramPacket(packetBytes, RTP_HEADER_BYTES + payloadLength, endpoint.address, endpoint.port)
+            val totalLength = RTP_HEADER_BYTES + payloadLength
+            val datagram = DatagramPacket(packetBytes, totalLength, endpoint.address, endpoint.port)
             checkUsbLink()
             if (usbLink != null && android.os.SystemClock.elapsedRealtimeNanos() - sendingQueuedAtNs > 100_000_000L) throw StaleUsbAccessUnit()
             val sendBeganNs = android.os.SystemClock.elapsedRealtimeNanos()
+            retransmissionBuffer?.recordSent(packetBytes, totalLength, seq.toInt(), sendBeganNs)
             if (previousSendEndNs != 0L) maxInterPacketGapNs.updateAndGet { old -> maxOf(old, sendBeganNs - previousSendEndNs) }
             try {
                 socket?.send(datagram) ?: throw IllegalStateException("RTP socket is not available.")

@@ -2,6 +2,14 @@
 
 ## Current interface (2026-10-01)
 
+2026-10-23 wireless update: foreground discovery starts automatically. Settings >
+Connection > Camera slot shows PC/source names and availability; choose Cam A/B
+and press Start. Role identity persists across endpoint changes. Matching updated
+OBS sources automatically start receivers without adapter/IP/port selection.
+Manual address/port entry lives behind Advanced. The existing explicit Start,
+foreground capture ownership and USB workflow remain. Physical device/firewall
+acceptance is open; see ../../docs/WIRELESS_CONNECTION_TESTING.md.
+
 Launch requests Camera and shows preview. Main has status, Start/Stop and Settings.
 Settings selects camera/resolution and Wireless discovery/manual IPv4 or explicit
 USB tethering adapter/address/peer. Valid selections persist; USB identity/route

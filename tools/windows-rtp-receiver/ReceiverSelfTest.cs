@@ -25,6 +25,7 @@ internal static class ReceiverSelfTest
         UsbNetworkSelfTest.Run();
         PcmAudioSelfTest.Run();
         ZoomControlSelfTest.Run();
+        WirelessSlotSelfTest.Run();
         var pcm = ReplayTest.AudioPacket(9, 0, 123456);
         var audio = PcmAudioPipe.Parse(pcm, pcm.Length, 9, 42, Stopwatch.GetTimestamp());
         Require(audio is not null && audio.Session == 42 && audio.Pts == 123456 && audio.Samples.Length == 960, "PCM exact timestamp/epoch");
@@ -60,7 +61,66 @@ internal static class ReceiverSelfTest
         Send(1, 0, 100, [0x65, 0x88], true, true, 10);
         Require(sink.Units[^1].SessionId != first.SessionId && sink.Units[^1].Discontinuity && sink.Units[^1].CodecConfiguration.Length == 0, "Restart config isolation");
         Require(first.AnnexB[4] == 0x67 && first.AnnexB[^1] == 0x33, "Reassembly reuse changed owned AU");
-        Console.WriteLine("PASS: exact PTS, owned AU, cached SPS/PPS, FU-A, sequence loss/discontinuity, stream restart isolation.");
+
+        var kfEncoded = KeyframeFeedback.Encode(0x1234ABCDu, 7u, KeyframeFeedback.ReasonDecoderReset);
+        Require(kfEncoded.Length == KeyframeFeedback.Size && KeyframeFeedback.TryDecode(kfEncoded, out var kfDecoded) &&
+            kfDecoded.Ssrc == 0x1234ABCDu && kfDecoded.Sequence == 7u && kfDecoded.Reason == KeyframeFeedback.ReasonDecoderReset,
+            "CSKF encode/decode round-trip");
+        var badKf = kfEncoded.ToArray(); badKf[4] = 2;
+        Require(!KeyframeFeedback.TryDecode(badKf, out _), "CSKF bad version rejection");
+        badKf = kfEncoded.ToArray(); badKf[23] = 1;
+        Require(!KeyframeFeedback.TryDecode(badKf, out _), "CSKF reserved byte rejection");
+
+        var kfSink = new Sink(); var kfReceiver = new RtpH264Receiver(kfSink);
+        long t0 = Stopwatch.GetTimestamp();
+        kfReceiver.Process(Packet(1, 0, 1_000_000, [0x67, 0x11], false, true, 99), 38, t0);
+        kfReceiver.Process(Packet(2, 0, 1_000_000, [0x68, 0x22], false, true, 99), 38, t0);
+        kfReceiver.Process(Packet(3, 0, 1_000_000, [0x65, 0x33], true, true, 99), 38, t0);
+        Require(!kfReceiver.TryBuildKeyframeRequest(t0, out _), "No CSKF before packet loss");
+        kfReceiver.Process(Packet(5, 3000, 1_033_333, [0x41, 0x44], true, false, 99), 38, t0);
+        Require(kfReceiver.TryBuildKeyframeRequest(t0, out var kf1) && KeyframeFeedback.TryDecode(kf1, out var m1) &&
+            m1.Ssrc == 99u && m1.Sequence == 1u && m1.Reason == KeyframeFeedback.ReasonPacketLoss, "CSKF emitted on sequence gap");
+        kfReceiver.Process(Packet(7, 6000, 1_066_667, [0x41, 0x55], true, false, 99), 38, t0);
+        Require(!kfReceiver.TryBuildKeyframeRequest(t0 + Stopwatch.Frequency / 10, out _), "CSKF 250ms cooldown suppression");
+        Require(kfReceiver.TryBuildKeyframeRequest(t0 + Stopwatch.Frequency / 2, out var kf2) && KeyframeFeedback.TryDecode(kf2, out var m2) &&
+            m2.Sequence == 2u, "CSKF emitted after 250ms cooldown");
+        kfReceiver.Process(Packet(8, 9000, 1_100_000, [0x65, 0x66], true, true, 99), 38, t0 + Stopwatch.Frequency);
+        Require(!kfReceiver.TryBuildKeyframeRequest(t0 + Stopwatch.Frequency * 2, out _), "CSKF cleared after complete IDR");
+        kfReceiver.Process(Packet(1, 0, 100, [0x41, 0x77], true, false, 100), 38, t0 + Stopwatch.Frequency * 2);
+        Require(!kfReceiver.TryBuildKeyframeRequest(t0 + Stopwatch.Frequency * 3, out _), "CSKF resets on new SSRC");
+
+        // CSNK v1 encode/decode & RtpReorderBuffer NACK repair / timeout fallback tests.
+        var nackWire = NackFeedback.Encode(0xAABBCCDDu, 9u, [65534, 65535, 0, 3], lossPermille: 25, jitterUs: 1200u);
+        Require(NackFeedback.TryDecode(nackWire, out var nackDec) && nackDec.Ssrc == 0xAABBCCDDu &&
+            nackDec.FeedbackSequence == 9u && nackDec.LossPermille == 25 && nackDec.JitterUs == 1200u &&
+            nackDec.MissingSequences.SequenceEqual(new ushort[] { 65534, 65535, 0, 3 }), "CSNK wraparound round-trip");
+        var badNack = nackWire.ToArray(); badNack[5] = 2;
+        Require(!NackFeedback.TryDecode(badNack, out _), "CSNK popcount mismatch rejection");
+
+        var roSink = new Sink();
+        var roReceiver = new RtpH264Receiver(roSink);
+        var roBuffer = new RtpReorderBuffer(roReceiver, LatencyProfileSettings.For(WirelessLatencyProfile.Balanced), usb: false);
+        long rt = Stopwatch.GetTimestamp();
+        roBuffer.Process(Packet(1, 0, 1_000_000, [0x67, 0x11], false, true, 77), 38, rt);
+        Require(roBuffer.TryBuildFeedback(rt, out var greeting) && NackFeedback.TryDecode(greeting, out var gMsg) &&
+            gMsg.MissingSequences.Length == 0 && gMsg.Ssrc == 77u, "Immediate CSNK greeting on new SSRC");
+        // Deliver seq 3 before seq 2 (out of order); should reorder cleanly with 0 gaps.
+        roBuffer.Process(Packet(3, 0, 1_000_000, [0x65, 0x33], true, true, 77), 38, rt + Stopwatch.Frequency * 4 / 1000);
+        Require(roBuffer.TryBuildFeedback(rt + Stopwatch.Frequency * 7 / 1000, out var nackPkt) &&
+            NackFeedback.TryDecode(nackPkt, out var nackReq) && nackReq.MissingSequences.SequenceEqual(new ushort[] { 2 }),
+            "CSNK NACK emitted for missing seq 2");
+        roBuffer.Process(Packet(2, 0, 1_000_000, [0x68, 0x22], false, true, 77), 38, rt + Stopwatch.Frequency * 9 / 1000);
+        Require(roSink.Units.Count == 1 && roBuffer.NackRepaired == 1 && roReceiver.PacketGaps == 0 &&
+            roReceiver.KeyframeRequestsSent == 0, "NACK repair completes AU with 0 gaps and 0 CSKF");
+
+        // Unrecovered drop expires after ReorderHoldMs (22 ms) and triggers CSKF.
+        long rt2 = rt + Stopwatch.Frequency * 20 / 1000;
+        roBuffer.Process(Packet(5, 3000, 1_033_333, [0x41, 0x44], true, false, 77), 38, rt2);
+        roBuffer.FlushDue(rt2 + Stopwatch.Frequency * 25 / 1000);
+        Require(roReceiver.PacketGaps == 1 && roReceiver.TryBuildKeyframeRequest(rt2 + Stopwatch.Frequency * 25 / 1000, out _),
+            "Expired reorder hole falls back to CSKF");
+
+        Console.WriteLine("PASS: exact PTS, owned AU, cached SPS/PPS, FU-A, sequence loss/discontinuity, stream restart isolation, CSKF + CSNK NACK/reorder feedback.");
         return 0;
     }
 }

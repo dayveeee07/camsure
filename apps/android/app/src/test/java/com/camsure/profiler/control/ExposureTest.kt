@@ -106,4 +106,15 @@ class ExposureTest {
         assertEquals("1/120 s", shutterLabel(8_333_333))
         assertEquals("1.50 s", shutterLabel(1_500_000_000))
     }
+    @Test fun shutterDetentsFilterToSensorAndFrameBounds() {
+        assertEquals(
+            listOf(33_333_333L, 20_000_000L, 16_666_667L, 10_000_000L, 8_333_333L, 4_000_000L, 2_000_000L),
+            shutterDetents(100_000L, 33_333_333L)
+        )
+        assertEquals(
+            listOf(16_666_667L, 10_000_000L, 8_333_333L, 4_000_000L),
+            shutterDetents(3_000_000L, 16_666_667L)
+        )
+        assertTrue(shutterDetents(500_000L, 1_000_000L).isEmpty())
+    }
 }

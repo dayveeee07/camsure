@@ -1,5 +1,58 @@
 # Optional per-camera microphone — 2026-10-01
 
+## Opus + piggybacked FEC & wireless latency profiles (`D-046`) — 2026-12-06
+
+Both Windows and macOS receivers advertise `audio=opus,pcm` in `_camsure-rtp._udp` DNS-SD/Bonjour TXT records and expose the OBS **Wireless latency profile** property (`ultra-low` = 30 ms reorder / 150 ms max age, `balanced` = 60 ms / 250 ms default, `stable` = 100 ms / 350 ms).
+
+On API 29+ Android Wi-Fi streams paired with an `opus`-capable receiver (`Auto (Opus + PCM fallback)` or `Opus` in Settings), `OpusAudioEncoder` encodes 48 kHz 20 ms (`960`-sample) mono (64 kbps) or stereo (96 kbps) Opus over `CSAO` v1 (40-byte LE header) with the previous (`N-1`) unmuted frame piggybacked for zero-RTT packet loss recovery; mute clears redundancy immediately. USB, API <29, and legacy peers continue using 10 ms `CSAP` v1 PCM automatically. Windows decodes via FFmpeg `AV_CODEC_ID_OPUS` (`camsure-opus-audio-test.exe`) and macOS decodes via `AudioToolbox` `kAudioFormatOpus` (mocked FEC/stereo unit test in `camsure-mac-wireless`). Physical multi-minute Opus mono/stereo listening and 5 GHz soak remain OPEN until tested on hardware.
+
+## Receiver reorder deadline — 2026-12-06 (updated from 2026-11-29)
+
+Both the Windows receiver (`PcmAudioPipe`) and macOS receiver (`WirelessAudio`)
+use a **60 ms reorder deadline** and **250 ms max block age / 300 ms max skew**
+for LAN/Wi-Fi (`--transport usb` on Windows retains a **30 ms reorder deadline**
+and **150 ms max block age**). Both receivers track `late`, `duplicate`,
+`overflow` (newest-beats-oldest eviction), `expired`, and concealed samples;
+Windows also logs `queue-cleared`, `write-dropped`, `sequence-skipped`, and
+`reanchors` (`StreamClock::reanchor_drift` after sustained crystal drift).
+
+On Wi-Fi, Android `MicrophoneStream` sends 10 ms `CSAP` v1 packets with DSCP EF
+(`0xB8` / WMM Voice), a 10 ms staggered duplicate of the previous unmuted packet
+(immediately cleared on mute), and a 5-second transient `IOException` tolerance
+budget; USB retains single-shot send and immediate stop on link loss. Gaps
+>= 15 ms apply a 3 ms (144-sample) smooth fade-out and fade-in rather than
+abrupt steps to/from `0.0f` silence.
+
+The receiver `--self-test` covers LAN/USB deadline inheritance, staggered
+duplicate recovery, newest-first overflow eviction, stale block handling,
+timestamp order, sequence wrap and gaps, and epoch reset. The normal and hot
+wireless A/V probes cover playback and OBS reception toggling.
+
+## Live OBS reception toggle — 2026-10-24
+
+**Receive phone microphone** can be changed while streaming. Leave
+microphone capture enabled on the phone; check/uncheck the OBS source option to
+join/pause reception without stopping video or the receiver. The setting persists.
+This does not toggle Android permission/capture/input selection. Mixer volume,
+mute and monitoring remain independent. A small in-flight/OBS-buffered tail can
+finish after disabling; use mixer mute when immediate output muting is needed.
+
+Physical gate OPEN: start video with OBS reception off and phone microphone on;
+enable it after video is visible. Verify actual sound and A/V sync. Disable,
+wait for the short tail, re-enable ten times, including rapid changes; video,
+zoom, receiver and the other camera must continue. Check saved OBS restart state,
+phone stop/start, no phone audio/unsupported clock, USB/LAN, and source removal
+while audio is paused or connecting. Existing music fidelity/30-minute A/V tests
+remain required. Host tests do not establish absence of audible clicks or device
+cadence regressions.
+
+Host tests: `tests/run-video-probe.ps1 -AudioHot -Wireless` checks disabled startup,
+late enable, two pause/resume cycles, off-period output silence, continuing
+monotonic video, resumed audio/shared timestamps, rapid toggles and paused/partial
+teardown. Its sender has no induced packet loss, to isolate toggle continuity.
+The separate `-Audio -Wireless` regression retains induced loss, SSRC restart,
+uninterrupted sample-clock drift/conversion checks and source isolation.
+
 Status: implementation and host qualification; physical microphone/listening and
 long-run A/V acceptance remain OPEN. Both the new APK and OBS package are needed.
 Video drops described in the two-camera analysis remain a separate unresolved issue.
@@ -8,10 +61,12 @@ Video drops described in the two-camera analysis remain a separate unresolved is
 
 1. Use the updated complete OBS package and APK. Each camera still needs a distinct
    UDP media port; audio uses that camera's existing port, with no extra firewall port.
-2. In OBS CamSure Camera properties, enable **Receive this camera's microphone**
-   before Start. The source has its own normal OBS mixer volume, mute, monitoring
+2. In OBS CamSure Camera properties, enable **Receive phone microphone**
+   before or during streaming. The source has its own normal OBS mixer volume, mute, monitoring
    and sync-offset controls. Start/Stop owns both local workers and the receiver.
-3. On Android open Settings, enable **Send microphone to this camera source**,
+   OBS distinguishes **Waiting for camera video**, **Waiting for phone microphone**,
+   and **Receiving audio** based on the source's recent output.
+3. On Android open Settings, enable **Send microphone to OBS**,
    grant microphone permission, and use Auto or select a detected input. Auto uses
    Android default routing; built-in endpoints share one Phone microphone choice.
    Input names identify

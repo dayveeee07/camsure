@@ -20,6 +20,7 @@ class VideoSession {
   DecodedVideoFrame frame;
   uint64_t obs_timestamp;
   int64_t available_qpc;
+  uint64_t session;
  };
  std::mutex frame_mutex;
  std::optional<PendingFrame> latest;
@@ -32,7 +33,7 @@ class VideoSession {
 public:
  VideoSession(obs_source_t *, std::string, std::shared_ptr<StreamClock> = {});
  ~VideoSession();
- void present(); // OBS video tick; at most one latest frame.
+ uint64_t present(); // OBS video tick; returns the epoch of newly submitted video.
  uint64_t last_frame_time() const { return last_presented.load(); }
  bool has_failed() const { return failed.load(); }
  VideoSession(const VideoSession &) = delete;

@@ -18,5 +18,11 @@ int main() {
  require(!first.map(2, INT64_MAX));
  first.reset(); require(!first.map(2, 40));
  first.anchor(2, 40, 9000000); require(first.map(2, 40) == 9000000);
- std::puts("PASS: shared A/V epoch clock, reset stability, stale epoch rejection, source isolation and overflow bounds.");
+ require(first.reanchor_drift(2, 140, 9200000) == 9200000);
+ require(first.map(2, 240) == 9300000 && !first.map(2, 100));
+ require(!first.reanchor_drift(1, 140, 9200000)); // rejects inactive epoch
+ require(second.map(1, 500) == 5400000); // source isolation preserved
+ second.reset();
+ require(!second.reanchor_drift(1, 500, 5400000)); // rejects unanchored clock
+ std::puts("PASS: shared A/V epoch clock, drift re-anchor, reset stability, stale epoch rejection, source isolation and overflow bounds.");
 }

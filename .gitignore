@@ -1,6 +1,7 @@
 .deps/
 build*/
 stage/
+dist/
 .vs/
 CMakeUserPresets.json
 *.user
@@ -15,3 +16,9 @@ local.properties
 tools/windows-rtp-receiver/bin/
 tools/windows-rtp-receiver/obj/
 plugins/obs-camsure/data/receiver/
+
+# Release artifacts and local Android signing secrets
+release/
+*.jks
+*.keystore
+keystore.properties

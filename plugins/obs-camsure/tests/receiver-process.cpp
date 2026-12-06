@@ -53,6 +53,15 @@ int main(int argc, char **argv) {
    camsure::ReceiverProcess missing(std::string(argv[1]) + ".missing", config); wait(missing, false);
    require(missing.status().find("missing") != std::string::npos, "Missing package feedback");
   }
+  {
+   auto automatic = config; automatic.automatic_wireless = true; automatic.adapter_key.clear();
+   automatic.slot_id = "0123456789abcdef0123456789abcdef"; automatic.slot_name = "Cam A";
+   camsure::ReceiverProcess first(argv[1], automatic); wait(first, true);
+   automatic.pipe = "camsure-process-auto-B"; automatic.slot_id[0] = 'f'; automatic.slot_name = "Cam B";
+   camsure::ReceiverProcess second(argv[1], automatic); wait(second, true);
+   first.request_stop(); wait(first, false);
+   require(second.listening(), "Automatic receiver Stop isolation");
+  }
   WSACleanup();
   std::puts("PASS: real receiver readiness, collision isolation, graceful Stop, five destructor/restart cycles, unavailable adapter, USB peer and missing-package failures.");
   return 0;

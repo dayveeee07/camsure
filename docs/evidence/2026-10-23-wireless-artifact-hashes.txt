@@ -1,0 +1,25 @@
+
+Algorithm : SHA256
+Hash      : 327BCF913408605DFA4E3BF7D3A76D987F39EFE2D5AE1FEFF839F22F448BFC23
+Path      : E:\Game Development\Apps\CamSure\apps\android\app\build\outputs\apk\debug\app-debug.apk
+
+Algorithm : SHA256
+Hash      : A8261D690D472939DBC33C257C88495FBA270B61923899B724D39AFAF95C1212
+Path      : E:\Game Development\Apps\CamSure\plugins\obs-camsure\build_vs2026\RelWithDebInfo\obs-camsure.dll
+
+Algorithm : SHA256
+Hash      : A8261D690D472939DBC33C257C88495FBA270B61923899B724D39AFAF95C1212
+Path      : E:\Game Development\Apps\CamSure\plugins\obs-camsure\stage\obs-camsure\bin\64bit\obs-camsure.dll
+
+Algorithm : SHA256
+Hash      : 4793D4FD2964E6928582E9C4FF239E0E8FF57BECAF6C374C8659AF88E1315E0A
+Path      : E:\Game Development\Apps\CamSure\plugins\obs-camsure\data\receiver\CamSure.RtpReceiver.dll
+
+Algorithm : SHA256
+Hash      : 4793D4FD2964E6928582E9C4FF239E0E8FF57BECAF6C374C8659AF88E1315E0A
+Path      : E:\Game Development\Apps\CamSure\plugins\obs-camsure\stage\obs-camsure\data\receiver\CamSure.RtpReceiver.dll
+
+Algorithm : SHA256
+Hash      : 300F443AC4B47F29F5AEA5763B2535056A8ACF3E535F0304FB49E9F255DBA8E5
+Path      : E:\Game Development\Apps\CamSure\plugins\obs-camsure\stage\obs-camsure\data\receiver\CamSure.RtpReceiver.exe
+

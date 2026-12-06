@@ -1,7 +1,25 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.isFile) {
+        keystorePropsFile.inputStream().use { load(it) }
+    }
+}
+val releaseStoreFilePath = (keystoreProps.getProperty("storeFile") ?: System.getenv("CAMSURE_STORE_FILE"))?.trim()
+val releaseStorePassword = keystoreProps.getProperty("storePassword") ?: System.getenv("CAMSURE_STORE_PASSWORD")
+val releaseKeyAlias = (keystoreProps.getProperty("keyAlias") ?: System.getenv("CAMSURE_KEY_ALIAS"))?.trim()
+val releaseKeyPassword = keystoreProps.getProperty("keyPassword") ?: System.getenv("CAMSURE_KEY_PASSWORD")
+val hasReleaseSigning = !releaseStoreFilePath.isNullOrEmpty() &&
+    !releaseStorePassword.isNullOrEmpty() &&
+    !releaseKeyAlias.isNullOrEmpty() &&
+    !releaseKeyPassword.isNullOrEmpty() &&
+    rootProject.file(releaseStoreFilePath).isFile
 
 android {
     namespace = "com.camsure.profiler"
@@ -14,6 +32,28 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "1.0.0"
+    }
+
+    if (hasReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFilePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            isShrinkResources = false
+            isDebuggable = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
 
     buildFeatures {

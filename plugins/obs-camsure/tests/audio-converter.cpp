@@ -39,5 +39,19 @@ int main() {
  camsure::AudioConverter muted;
  auto a=tone(0),b=tone(1);
  for(auto v:muted.convert(a,b,10000,true,false)) require(v==0,"mute leaked PCM");
- std::puts("PASS: exact clean-tone preservation under +/-500 us alternating PTS jitter; continuous phase, drift bounds, mute and reset.");
+ std::array<int16_t,480> dc{}; dc.fill(16384);
+ auto muted_gap = camsure::AudioConverter::conceal_gap(dc, 960, true);
+ require(muted_gap.size() == 960, "muted gap size");
+ for (auto v : muted_gap) require(v == 0.0f, "muted gap leaked PCM");
+ auto faded_gap = camsure::AudioConverter::conceal_gap(dc, 960, false);
+ require(faded_gap.size() == 960 && faded_gap[0] == 0.5f && faded_gap[480 - 144 - 1] == 0.5f, "gap leading samples altered");
+ require(faded_gap[479] == 0.0f && faded_gap[480] == 0.0f && faded_gap[480 - 72] < 0.5f && faded_gap[480 - 72] > 0.0f, "gap fade-out did not ramp smoothly to zero");
+ camsure::AudioConverter recovery;
+ recovery.arm_fade_in();
+ auto faded_in = recovery.convert(dc, dc, 10000, false, false);
+ require(faded_in.size() == 480 && faded_in[0] == 0.0f && faded_in[72] > 0.0f && faded_in[72] < 0.5f && faded_in[144] == 0.5f, "fade-in did not ramp cleanly");
+ recovery.reset();
+ auto un_faded = recovery.convert(dc, dc, 10000, false, false);
+ require(un_faded[0] == 0.5f, "reset did not clear fade-in state");
+ std::puts("PASS: exact clean-tone preservation under +/-500 us alternating PTS jitter; continuous phase, drift bounds, mute, reset, and smooth gap fade.");
 }

@@ -1,5 +1,164 @@
 # TESTING.md
 
+## Wireless resilience, ABR, latency profiles & Opus+FEC (`D-046`) — 2026-12-06
+
+- **Host & unit checks:**
+  - Android (`.\gradlew.bat testDebugUnitTest lintDebug assembleDebug`): verified **72** unit tests (including `NackFeedbackProtocolTest`, `AdaptiveBitrateControllerTest`, `OpusTransportProtocolTest`), `0` lint errors, and debug APK build.
+  - Windows C# receiver (`dotnet build -c Release`, `--self-test`): verified `CSNK` v1 selective NACK reorder/expiry fallback to `CSKF`, `CSAO` v1 Opus + `N-1` FEC recovery, and all **8** `--self-test` suites (`PASS`).
+  - Windows C++ / `libobs`: verified `camsure-opus-audio-test.exe` (`rmsL=0.350 rmsR=0.177`), `camsure-audio-clock-test.exe`, `camsure-audio-converter-test.exe`, `camsure-decoder-test.exe`, `camsure-receiver-process-test.exe`, `run-video-probe.ps1 -Audio -Wireless` (`127` distinct frames), `run-video-probe.ps1 -AudioHot -Wireless` (`179` distinct frames), and `--zoom-obs-test`.
+  - macOS portable probe & build kit: `camsure-mac-wireless` **1/1** passed (including `reorder_and_nack()` and `opus_fec_and_stereo()`) both in-repo and from a clean temp extraction of `plugins/obs-camsure/dist/CamSure-Mac-Intel-WiFi-build-kit.zip`.
+- **Open physical gates:** On a real 5 GHz Wi-Fi network, test `ultra-low` / `balanced` / `stable` profiles under distance/obstruction, verify **Adaptive bitrate (Wi-Fi)** drops and recovers bitrate smoothly via Diagnostics (`NACK` / `ABR`), verify mono and stereo `CSAO` Opus audio sync + mute + USB `CSAP` fallback, and compile/load `CamSure-Mac-Intel-WiFi-build-kit.zip` on Intel macOS OBS.
+
+## Camera tally and two-way cues — 2026-12-06
+
+Run the following with two Android phones, the updated CamSure app and an
+updated OBS plugin. Repeat on Windows and macOS. Open the CamSure dock using
+**Tools → CamSure Camera Cues** or **Docks → CamSure**.
+
+1. Add Camera A and Camera B to separate scenes. In Studio Mode, put A in
+   Program and B in Preview. Expect **ON AIR** on A and **PREVIEW** on B.
+   Select a Preview scene containing neither source and expect **OFF AIR**
+   on B. Confirm that opening a multiview or projector alone leaves B off air.
+2. Send **Next shot → Choir · wide** to B. Verify that only B receives it.
+   Reply **Ready** from B and confirm the reply appears under B in OBS. The
+   output should continue with A until the OBS operator takes B live.
+3. Test a cut and a fade. Verify that a camera remains **ON AIR** while it
+   contributes to Program and that both phones settle on the correct state.
+   Send B a next-shot cue on air and confirm it says to wait. Send a separate
+   **Move now** cue and verify that its label expires after 15 seconds.
+4. From A, send **Need help** without a cue. Edit the shot presets, send a
+   custom cue to A, and clear it. Restart OBS and confirm the presets persist.
+5. While B has a cue, interrupt its control connection. Expect **OBS STATUS
+   UNKNOWN** and the old cue to clear. Reconnect and confirm that B recovers
+   its current OBS tally without replaying the cue or reply. Confirm A still
+   receives its own updates. Repeat with the phone screen dimmed and check
+   that the compact tally and active cue stay legible near the top in both
+   orientations. Open the reply menu from the speech bubble and check that
+   it leaves the center of the camera preview clear.
+6. Check OBS Program and a recording for clean video during cue exchanges.
+
+## Intel macOS Wi-Fi video — 2026-11-30
+
+Run the portable CMake probe in `plugins/obs-camsure/macos` with
+`CAMSURE_MAC_PROTOCOL_TEST_ONLY=ON` for slot lease, RTP timestamps, loss and
+H.264 recovery. For physical acceptance, use the
+[Mac build guide](../plugins/obs-camsure/macos/README.md) on Intel Ventura with
+Intel OBS. Verify the phone sees the slot and OBS records ten minutes at 720p/30
+and at 1080p/30 on a phone that supports each mode. Verify a brief Wi-Fi
+interruption recovers the same slot, and Stop removes the
+advertisement until Start. Capture the OBS log and recording. Build, load and
+physical run are open.
+
+## OBS camera dock — 2026-11-29
+
+In a scratch OBS scene collection, open **Docks > CamSure** and verify
+the empty state. Add two CamSure sources, use one in more than one scene, and
+check that each source has one row. Rename a source, change its microphone
+setting, remove it, and verify the dock updates. Reopen the dock and restart OBS
+to check layout restoration. With two phones attached, verify the reported zoom
+range and adjust each source separately. Disconnect a phone during a zoom edit
+and check that its slider disables until its current session is available.
+
+## Preview framing and gestures — 2026-11-29
+
+The preview geometry unit tests cover both view modes, portrait and landscape
+rotations, front mirroring, touches in the fit bars, and Camera2 crop edges.
+On a device, switch between **Fit to stream** and **Full screen** in portrait
+and both landscapes while idle and while sending video. Compare the fitted
+edges with OBS using a fixed scene. Verify pinch updates the normal zoom ruler
+and tap requests focus at the selected subject on a supported lens. Check manual
+focus, focus lock, fixed-focus lenses, rotation, switching lenses, and Black mode.
+
+## Setup and microphone status — 2026-11-29
+
+Follow README-SETUP.md with a new automatic wireless source. During a wireless
+interruption, open Settings between retry attempts. Verify connection type, camera
+slot, lens, and resolution stay locked until recovery ends or **Stop reconnecting**
+cancels it. On Android, check off, permission denied, muted, and sending with the
+actual input named. Use Diagnostics for capture counters and clock details.
+In OBS, the managed lifecycle probe checks reception off and waiting for video.
+The wireless hot-audio probe checks receiving and returning to off during video.
+
+## Wireless recovery and OBS confirmation — 2026-11-29
+
+Run the Android lease socket tests and receiver `--self-test` for legacy renewal,
+fresh frame confirmation, stale epochs, and isolation. Run
+`plugins/obs-camsure/tests/run-wireless-feedback-probe.ps1 -PluginPackage <payload>`
+with the matching Windows package. The probe confirms two video epochs in libobs,
+terminates only its own receiver child, then verifies fresh video on the replacement
+helper with the same OBS slot and explicit Stop. The normal wireless A/V probe
+covers the separate microphone and decoder regressions. Device gates are recorded
+in WIRELESS_CONNECTION_TESTING.md.
+
+## Windows installer acceptance — 2026-10-25
+
+Build the production package with plugins/obs-camsure/build-installer.ps1 using
+Inno Setup 6.7+. Receiver self-tests require working local UDP/TCP/pipe access.
+Build a separate -TestPackage, then run installer/test-installer.ps1: reject OBS
+running and wrong destination before writes; fresh install; every payload SHA256;
+private receiver self-tests with global .NET discovery disabled; reinstall/update
+restores a known file and preserves unrelated file; running-OBS uninstall block;
+successful uninstall removes all recorded files and retains unrelated sentinel.
+Use native lifecycle probes against the actual packaged DLL/data/receiver.
+Test builds never register Apps or write ProgramData. Production administrator
+prompt, Apps registration/removal, normal interactive wizard and a clean second-PC
+real-phone video/discovery/firewall/recovery run remain separate acceptance gates.
+Unsigned development packaging does not constitute public-release compliance.
+
+## Live OBS microphone reception — 2026-10-24
+
+Follow AUDIO_TESTING.md live-toggle gate: off startup -> late enable -> off/on
+without receiver/video restart, shared A/V timestamps, no audio after the short
+in-flight tail, per-source isolation, rapid changes and paused/partial teardown.
+Run the separate uninterrupted A/V regression for induced loss/restart/drift.
+Physical audible continuity/clicks, actual phone cadence and long-run sync are OPEN.
+
+## Automatic wireless camera slots — 2026-10-23
+
+Follow [wireless setup and physical gate](WIRELESS_CONNECTION_TESTING.md).
+New/saved automatic OBS sources start independently, without adapter/port entry.
+Phone foreground discovery lists named slots and remembers their stable role.
+Host reservation/lifecycle/build evidence does not establish physical discovery,
+firewall passage, dual-adapter routing, older-API/OEM behavior or smooth phone video.
+USB/manual/external regressions remain separate. The November 29 recovery gate
+covers foreground retries. Explicit phone Stop and backgrounding cancel recovery.
+
+## Manual camera-screen Dim — 2026-10-08 (physical OPEN)
+
+During streaming, tap Dim beside Settings. Verify immediate dimming with saved
+mode Normal and idle Off, and with saved mode Black. Double-tap/Back restores;
+saved mode/timer remain unchanged. Check portrait/landscape and narrow displays:
+Start/Stop, Dim, Settings and dots must not overlap. Open any manual editor:
+utilities hide; closing restores them. Before Start/after Stop Dim is disabled.
+Verify OBS video/audio continue without session restart, and existing Black/idle
+activation and lifecycle restoration still work. No physical battery proof implied.
+
+
+## Foreground screen saving — 2026-10-07 (physical OPEN)
+
+1. Install the updated APK. Settings > Screen saving defaults to Normal/idle Off.
+   Start video (with optional audio) and select Dim then Activate now. Verify
+   preview is dim, underlying controls ignore single touches, and double-tap or
+   Back restores prior brightness without Stop, SSRC change or OBS interruption.
+2. Repeat with Black: camera view is black; double-tap restores it. Confirm video
+   and audio in OBS continue for ten minutes; record cadence/receiver counters.
+   Android privacy indicators/transient system bars can remain OS-controlled.
+3. Select 30-second idle; close Settings and check automatic entry. Touch before
+   timeout must postpone it; frequent telemetry must not. Restore and confirm
+   a fresh idle interval. Check 1m/2m, Off and Normal. Settings must never black out.
+4. While saving, rotate both ways, change system theme and test TalkBack restore.
+   Verify no preview-surface loss, touch-through or unwanted camera command.
+5. Stop from OBS/control failure if available; force a real stream error; background
+   or lock phone and return. Saving cancels and prior brightness returns; the
+   existing background-stop behavior holds. Back first restores, not exits.
+6. Restart app: choices persist, blackout does not. Repeat on API26-29 and API30+,
+   OLED and LCD, LAN and USB. Check touch and gesture/button navigation independently.
+7. Compare equal-duration Normal/Dim/Black runs with matching initial charge,
+   brightness, ambient conditions, capture settings and power connection. Record
+   battery drain, temperature/thermal state and video/audio continuity. No savings
+   percentage or long-run acceptance is established by a build.
+
+
 ## Hide top-right utilities during adjustment — 2026-10-07 (device OPEN)
 
 Verify Settings/dots at top-right with no editor. Open Lens/Zoom/Focus/EV/ISO/Shutter/
@@ -333,6 +492,7 @@ physical acceptance; host results do not establish tethered phone discovery.
 
 Follow [AUDIO_TESTING.md](AUDIO_TESTING.md) for setup, exact bounded transport,
 host probes and physical routing/listening/30-minute recorded A/V acceptance.
+The receiver self-test covers the shared reorder deadline and drop accounting.
 Physical gates remain OPEN. Preserve the separate unresolved video-drop analysis;
 audio host success does not establish smooth sustained multicamera video.
 

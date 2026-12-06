@@ -20,6 +20,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.PowerManager
@@ -29,6 +30,8 @@ import android.util.Log
 import android.util.Range
 import android.util.Size
 import android.view.Surface
+import com.camsure.profiler.control.CameraReply
+import com.camsure.profiler.control.CrewSnapshot
 import com.camsure.profiler.phase4.AccessUnitSinkSnapshot
 import com.camsure.profiler.phase4.CompletedAccessUnitSummary
 import com.camsure.profiler.phase4.EncodedAccessUnitSink
@@ -66,7 +69,9 @@ data class DirectModePlan(
     val cameraAdvertises1080p: Boolean,
     val direct1080pSupported: Boolean,
     val diagnosticNotes: List<String>,
-    val encoderAdvertisesExactMode: Boolean = true
+    val encoderAdvertisesExactMode: Boolean = true,
+    val minBitrateBps: Int = 1_500_000,
+    val maxBitrateBps: Int = bitrateBps
 )
 
 data class ExperimentSnapshot(
@@ -146,6 +151,7 @@ data class ExperimentSnapshot(
     val pathDescription: String =
         "Camera2 writes directly to the MediaCodec input Surface. No ImageReader, CPU pixel copy, or application frame queue is used.",
     val error: String? = null,
+    val linkFailed: Boolean = false,
     val planNotes: List<String> = emptyList(),
     val sensorSensitivityIso: Int? = null,
     val requestedZoomRatio: Float? = null,
@@ -162,7 +168,9 @@ data class ExperimentSnapshot(
     val controlError: String? = null,
     val sensorExposureTimeNs: Long? = null,
     val appliedNoiseReductionMode: Int? = null,
-    val appliedEdgeMode: Int? = null
+    val appliedEdgeMode: Int? = null,
+    val activeTargetBitrateBps: Int? = null,
+    val abrAdjustments: Long = 0L
 ) {
     val isTerminal: Boolean
         get() = state == "completed" || state == "stopped" || state == "failed"
@@ -232,7 +240,7 @@ object CameraEncoderExperimentDiscovery {
         )
     }
 
-    fun discoverDirectModes(context: Context, route: CameraRoute, include4k: Boolean = false, trial1080: Boolean = false): List<DirectModePlan> {
+    fun discoverDirectModes(context: Context, route: CameraRoute, include4k: Boolean = false, trial1080: Boolean = false, bitratePresetBps: Int = 0): List<DirectModePlan> {
         val manager = context.getSystemService(CameraManager::class.java)
             ?: throw IllegalStateException("Camera service is unavailable.")
         val characteristics = manager.getCameraCharacteristics(route.characteristicsCameraId)
@@ -279,8 +287,13 @@ object CameraEncoderExperimentDiscovery {
                     false
                 }
                 if (supported || (trial1080 && size.width == 1920 && size.height == 1080)) {
-                    val desired = (8_000_000.0 * size.width * size.height / (1920.0 * 1080.0))
-                        .roundToLong().toInt().coerceAtLeast(1_500_000)
+                    val bitrateBps = resolveBitrateBps(
+                        presetBps = bitratePresetBps,
+                        width = size.width,
+                        height = size.height,
+                        minSupportedBps = video.bitrateRange.lower,
+                        maxSupportedBps = video.bitrateRange.upper
+                    )
                     plans += DirectModePlan(
                         width = size.width,
                         height = size.height,
@@ -289,12 +302,14 @@ object CameraEncoderExperimentDiscovery {
                         heightAlignment = video.heightAlignment,
                         bitrateMode = bitrateMode,
                         bitrateModeName = if (bitrateMode == MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR) "VBR" else "CBR",
-                        bitrateBps = desired.coerceIn(video.bitrateRange.lower, video.bitrateRange.upper),
+                        bitrateBps = bitrateBps,
                         fpsRange = fpsRange,
                         cameraAdvertises1080p = cameraAdvertises1080,
                         direct1080pSupported = false,
                         diagnosticNotes = emptyList(),
-                        encoderAdvertisesExactMode = supported
+                        encoderAdvertisesExactMode = supported,
+                        minBitrateBps = video.bitrateRange.lower,
+                        maxBitrateBps = video.bitrateRange.upper
                     )
                 }
             }
@@ -381,6 +396,7 @@ class CameraToEncoderExperiment(
     private val plan: DirectModePlan,
     private val onSnapshot: (ExperimentSnapshot) -> Unit,
     private val receiverEndpoint: FixedReceiverEndpoint? = null,
+    private val wirelessSlot: com.camsure.profiler.phase4.WirelessSlotIdentity? = null,
     private val usbLink: com.camsure.profiler.phase4.UsbNetworkLink? = null,
     private val previewSurface: Surface? = null,
     private val previewOnly: Boolean = false,
@@ -388,8 +404,20 @@ class CameraToEncoderExperiment(
     private val microphoneInputId: Int? = null,
     private val microphoneInitiallyMuted: Boolean = false,
     private val microphoneMusicMode: Boolean = false,
+    private val microphoneCodecPreference: com.camsure.profiler.audio.AudioCodecPreference = com.camsure.profiler.audio.AudioCodecPreference.AUTO,
+    private val microphoneStereo: Boolean = false,
+    private val receiverSupportsOpus: Boolean = false,
+    private val adaptiveBitrateEnabled: Boolean = true,
     initialZoom: Float = 1f,
-    initialControls: com.camsure.profiler.control.CameraControlValues = com.camsure.profiler.control.CameraControlValues()
+    initialControls: com.camsure.profiler.control.CameraControlValues = com.camsure.profiler.control.CameraControlValues(),
+    private val onTallyChanged: (Int) -> Unit = {},
+    private val onIdentify: (String) -> Unit = {},
+    private val onCrewChanged: (CrewSnapshot) -> Unit = {},
+    private val availableLenses: List<com.camsure.profiler.control.RemoteLensOption> = emptyList(),
+    private val screenSaverLevel: () -> Int = { 0 },
+    private val onRemoteControlsChanged: () -> Unit = {},
+    private val onRemoteScreenSaver: (Int) -> Unit = {},
+    private val onRemoteLensSwitch: (String) -> Unit = {}
 ) {
     private val appContext = context.applicationContext
     private val cameraManager = appContext.getSystemService(CameraManager::class.java)
@@ -400,7 +428,17 @@ class CameraToEncoderExperiment(
     private val terminal = AtomicBoolean(false)
     private var codec: MediaCodec? = null
     private var streamSender: RtpH264Sender? = null
-    private var remoteZoom: com.camsure.profiler.control.RemoteZoomClient? = null
+    private var abrController: AdaptiveBitrateController? = null
+    private var abrPrevNacks = 0L
+    private var abrPrevKf = 0L
+    private var abrPrevSlowSends = 0L
+    private var abrPrevQueueDrops = 0L
+    private var abrAdjustmentCount = 0L
+    @Volatile private var remoteZoom: com.camsure.profiler.control.RemoteZoomClient? = null
+    fun sendCrewReply(expected: CrewSnapshot, reply: CameraReply): Boolean =
+        remoteZoom?.sendCrewReply(expected, reply) == true
+
+    @Volatile private var cachedHealth = com.camsure.profiler.control.PhoneHealthTelemetry()
     @Volatile private var microphone: com.camsure.profiler.audio.MicrophoneStream? = null
     private var microphoneAttempted = false
     @Volatile private var microphoneMuted = microphoneInitiallyMuted
@@ -409,8 +447,16 @@ class CameraToEncoderExperiment(
     private var audioClockMatches = 0
     private var audioClockChecks = 0
     @Volatile private var microphoneStatus = "Microphone off"
+    @Volatile private var microphoneUnavailable = false
     fun audioReport(): String = microphone?.report() ?: microphoneStatus
+    fun operatorMicrophoneStatus(): String = microphone?.operatorStatus() ?: when {
+        microphoneInputId == null -> "Mic off"
+        receiverEndpoint == null -> "Microphone audio is sent when connected to OBS."
+        microphoneUnavailable -> "Microphone unavailable. See Diagnostics."
+        else -> "Preparing microphone..."
+    }
     fun muteMicrophone(muted: Boolean) { microphoneMuted = muted; microphone?.muted = muted }
+    fun audioMeter(): Pair<Float, Boolean>? = microphone?.meterReading()
     private var accessUnitSink: EncodedAccessUnitSink? = null
     private var inputSurface: Surface? = null
     private var camera: CameraDevice? = null
@@ -418,6 +464,66 @@ class CameraToEncoderExperiment(
     private var repeatingBuilder: CaptureRequest.Builder? = null
     val controls = com.camsure.profiler.control.CameraControls(
         if (route.physicalCameraId == null) try { characteristicsForRoute() } catch (_: Exception) { null } else null, initialControls, 1_000_000_000L / plan.fpsRange.upper)
+    private var lastFocusResult: TotalCaptureResult? = null
+    private val clearTapFocus = Runnable {
+        val builder = repeatingBuilder ?: return@Runnable
+        val session = captureSession ?: return@Runnable
+        if (terminal.get() || isStopping) return@Runnable
+        try {
+            builder.set(CaptureRequest.CONTROL_AF_REGIONS, null)
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+            try { session.capture(builder.build(), captureCallback, handler) } finally {
+                builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+            }
+            session.setRepeatingRequest(builder.build(), captureCallback, handler)
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not restore normal autofocus after tap focus", error)
+        }
+    }
+
+    fun focusAtPreview(point: com.camsure.profiler.PreviewGeometry.Point, width: Int, height: Int, onSubmitted: () -> Unit) {
+        if (!controls.tapFocus) return
+        handler.post {
+            val builder = repeatingBuilder ?: return@post
+            val session = captureSession ?: return@post
+            val result = lastFocusResult ?: return@post
+            val requested = controls.requested
+            if (terminal.get() || isStopping || requested.focusLocked || requested.focusDistance != null) return@post
+            if (Build.VERSION.SDK_INT >= 31) {
+                val rotation = result.get(CaptureResult.SCALER_ROTATE_AND_CROP)
+                if (rotation != null && rotation != CaptureResult.SCALER_ROTATE_AND_CROP_NONE) return@post
+            }
+            try {
+                val info = characteristicsForRoute()
+                val active = if (Build.VERSION.SDK_INT >= 28 &&
+                    result.get(CaptureResult.DISTORTION_CORRECTION_MODE) == CaptureResult.DISTORTION_CORRECTION_MODE_OFF) {
+                    info.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE)
+                } else info.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+                val crop = result.get(CaptureResult.SCALER_CROP_REGION) ?: active ?: return@post
+                if (crop.isEmpty) return@post
+                val region = com.camsure.profiler.PreviewGeometry.focusRegion(point, crop.left, crop.top,
+                    crop.width(), crop.height(), width, height)
+                val metering = android.hardware.camera2.params.MeteringRectangle(
+                    region.left, region.top, region.width, region.height,
+                    android.hardware.camera2.params.MeteringRectangle.METERING_WEIGHT_MAX)
+
+                builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+                session.capture(builder.build(), captureCallback, handler)
+                builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+                builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(metering))
+                session.setRepeatingRequest(builder.build(), captureCallback, handler)
+                builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+                session.capture(builder.build(), captureCallback, handler)
+                mainHandler.post { onSubmitted() }
+            } catch (error: Exception) {
+                Log.w(TAG, "Tap-to-focus request rejected", error)
+            } finally {
+                builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+                handler.removeCallbacks(clearTapFocus)
+                handler.postDelayed(clearTapFocus, 1_500)
+            }
+        }
+    }
     private val controlUpdatePending = AtomicBoolean(false)
     private var submittedControls = controls.requested
     private val controlInputs = java.util.concurrent.atomic.AtomicLong(0L)
@@ -438,6 +544,10 @@ class CameraToEncoderExperiment(
                     builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
                     session.capture(builder.build(), captureCallback, handler)
                     builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+                }
+                if (focusChanged && controls.tapFocus) {
+                    handler.removeCallbacks(clearTapFocus)
+                    builder.set(CaptureRequest.CONTROL_AF_REGIONS, null)
                 }
                 controls.apply(builder, value)
                 session.setRepeatingRequest(builder.build(), captureCallback, handler)
@@ -510,6 +620,31 @@ class CameraToEncoderExperiment(
         zoom = zoomRange?.clamp(value) ?: return
         if (zoomUpdatePending.compareAndSet(false, true)) handler.postDelayed(zoomUpdate, 50)
     }
+    private fun applyRemoteCommand(cmd: String, value: String, valid: () -> Boolean, reply: (Boolean) -> Unit) {
+        handler.post {
+            if (!valid() || terminal.get() || isStopping) { reply(false); return@post }
+            when (cmd) {
+                "screen_saver" -> {
+                    val level = value.toIntOrNull()?.takeIf { it in 0..2 } ?: run { reply(false); return@post }
+                    mainHandler.post { onRemoteScreenSaver(level) }
+                    reply(true)
+                }
+                "lens_switch" -> {
+                    if (availableLenses.none { it.key == value }) { reply(false); return@post }
+                    mainHandler.post { onRemoteLensSwitch(value) }
+                    reply(true)
+                }
+                else -> {
+                    val updated = com.camsure.profiler.control.ControlProtocolV2.applyRemoteControlCommand(cmd, value, controls)
+                        ?: run { reply(false); return@post }
+                    setCameraControls(updated)
+                    mainHandler.post { onRemoteControlsChanged() }
+                    reply(true)
+                }
+            }
+        }
+    }
+
     private fun applyRemoteZoom(value: Float, valid: () -> Boolean, reply: (Boolean) -> Unit) {
         handler.post {
             val range = zoomRange
@@ -581,6 +716,7 @@ class CameraToEncoderExperiment(
     private var currentState = "preparing"
     private var currentMessage = "Creating hardware encoder input surface…"
     private var currentError: String? = null
+    private var linkFailed = false
     private val runDurationMinutes = if (receiverEndpoint == null) 5 else 10
     private val completedRunReason = "The " + runDurationMinutes + "-minute run completed."
     private var stopReason = completedRunReason
@@ -625,7 +761,13 @@ class CameraToEncoderExperiment(
     }
 
     fun stopForLinkLoss() {
-        handler.post { fail("Connection lost. Check the selected link and restart the stream.", null) }
+        handler.post { failLink("Connection lost. Check the selected link.") }
+    }
+
+    private fun failLink(message: String) {
+        if (terminal.get() || currentState == "stopping") return
+        linkFailed = true
+        fail(message, null)
     }
 
     private fun requestStop(reason: String) {
@@ -636,14 +778,35 @@ class CameraToEncoderExperiment(
         }
     }
 
+    private fun requestSyncFrame() {
+        if (terminal.get() || isStopping || !encoderReady) return
+        try {
+            codec?.setParameters(Bundle().apply {
+                putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+            })
+        } catch (error: IllegalStateException) {
+            Log.w(TAG, "Sync frame request ignored: " + error.message)
+        }
+    }
+
     private fun configureCodecAndOpenCamera() {
         if (terminal.get()) return
         try {
             if (receiverEndpoint != null) {
-                val sender = RtpH264Sender(receiverEndpoint, usbLink, plan.width, plan.height) {
-                    handler.post { if (!terminal.get()) fail("Connection lost or send failed; select the link and start a fresh stream.", null) }
+                val sender = RtpH264Sender(
+                    endpoint = receiverEndpoint,
+                    usbLink = usbLink,
+                    width = plan.width,
+                    height = plan.height,
+                    wirelessSlot = wirelessSlot,
+                    onKeyframeRequested = { handler.post { requestSyncFrame() } }
+                ) { message ->
+                    handler.post { failLink(message) }
                 }
                 streamSender = sender
+                if (adaptiveBitrateEnabled && usbLink == null && !previewOnly) {
+                    abrController = AdaptiveBitrateController(plan.bitrateBps, plan.minBitrateBps, plan.maxBitrateBps)
+                }
                 accessUnitSink = EncodedAccessUnitSink(
                     queue = sender.queue,
                     onCodecConfiguration = sender::setCodecConfiguration,
@@ -658,14 +821,26 @@ class CameraToEncoderExperiment(
                 val created = MediaCodec.createByCodecName(plan.encoderName)
                 codec = created
                 created.setCallback(encoderCallback, handler)
-                val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, plan.width, plan.height).apply {
+                fun baseFormat(): MediaFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, plan.width, plan.height).apply {
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                     setInteger(MediaFormat.KEY_BIT_RATE, plan.bitrateBps)
                     setInteger(MediaFormat.KEY_FRAME_RATE, 30)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                     setInteger(MediaFormat.KEY_BITRATE_MODE, plan.bitrateMode)
                 }
-                created.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                val lowLatencyFormat = baseFormat().apply {
+                    setInteger(MediaFormat.KEY_PRIORITY, 0)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                    }
+                }
+                try {
+                    created.configure(lowLatencyFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                } catch (hintError: Exception) {
+                    if (hintError !is IllegalArgumentException && hintError !is MediaCodec.CodecException) throw hintError
+                    Log.w(TAG, "Retrying encoder configure without optional low-latency hints: " + hintError.message)
+                    created.configure(baseFormat(), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                }
                 inputSurface = created.createInputSurface()
                 created.start()
                 encoderReady = true
@@ -749,6 +924,7 @@ class CameraToEncoderExperiment(
                         elapsedSampleNs = runStartedAtNs
                         thermalAtStart = currentThermalStatus()
                         batteryAtStart = readBattery()
+                        refreshHealthTelemetry(batteryAtStart, 0f, plan.bitrateBps / 1000)
                         update("running", if (previewOnly) "Preview active." else if (continuous) "Continuous streaming active." else "Running direct Camera2 → hardware H.264 for " + runDurationMinutes + " minutes.")
                         session.setRepeatingRequest(request, captureCallback, handler)
                         // Reacquire a requested focus lock in this new session rather than carrying old lens state.
@@ -759,11 +935,29 @@ class CameraToEncoderExperiment(
                         submittedZoom = zoom
                         if (receiverEndpoint != null && streamSender != null) {
                             val identity = streamSender!!.streamIdentity
-                            remoteZoom = com.camsure.profiler.control.RemoteZoomClient(receiverEndpoint, usbLink, identity,
-                                { type, requestId, nonce -> com.camsure.profiler.control.ZoomMessage(type, identity, requestId, nonce,
+                            remoteZoom = com.camsure.profiler.control.RemoteZoomClient(
+                                endpoint = receiverEndpoint,
+                                link = usbLink,
+                                ssrc = identity,
+                                state = { type, requestId, nonce -> com.camsure.profiler.control.ZoomMessage(type, identity, requestId, nonce,
                                     zoomRange?.lower ?: 0f, zoomRange?.upper ?: 0f, zoom, submittedZoom,
                                     latestSnapshot.reportedZoomRatio ?: Float.NaN,
-                                    if (zoomRange == null || zoomRange.upper <= zoomRange.lower) 1 else if (zoomError != null) 2 else 0) }, ::applyRemoteZoom)
+                                    if (zoomRange == null || zoomRange.upper <= zoomRange.lower) 1 else if (zoomError != null) 2 else 0) },
+                                apply = ::applyRemoteZoom,
+                                health = { cachedHealth },
+                                onTallyChanged = { tally -> mainHandler.post { onTallyChanged(tally) } },
+                                onIdentify = { name -> mainHandler.post { onIdentify(name) } },
+                                onCrewChanged = { crew -> mainHandler.post { onCrewChanged(crew) } },
+                                extraState = {
+                                    com.camsure.profiler.control.ControlProtocolV2.controlFields(
+                                        controls = controls,
+                                        screenSaverLevel = screenSaverLevel(),
+                                        currentRouteKey = "${route.cameraId}:${route.physicalCameraId.orEmpty()}",
+                                        lensOptions = availableLenses
+                                    )
+                                },
+                                applyCommand = ::applyRemoteCommand
+                            )
                         }
                         Log.i(
                             TAG,
@@ -825,6 +1019,7 @@ class CameraToEncoderExperiment(
             result: TotalCaptureResult
         ) {
             if (runStartedAtNs == 0L || terminal.get()) return
+            if (controls.tapFocus) lastFocusResult = result
             captureFrames++
             controls.reading = com.camsure.profiler.control.CameraControls.SensorReading(
                 result.get(CaptureResult.SENSOR_SENSITIVITY), result.get(CaptureResult.SENSOR_EXPOSURE_TIME))
@@ -838,7 +1033,7 @@ class CameraToEncoderExperiment(
                     else -> if (controls.requested.focusDistance != null) "Manual focus" else "Focus idle"
                 }
                 controls.reported = focusState + " · AE " +
-                    (if (result.get(CaptureResult.CONTROL_AE_MODE) == CaptureResult.CONTROL_AE_MODE_OFF) "manual ISO ${controls.resultIso} � ${controls.resultTimeNs} ns" else if (result.get(CaptureResult.CONTROL_AE_LOCK) == true) "locked" else "auto") + " · WB " +
+                    (if (result.get(CaptureResult.CONTROL_AE_MODE) == CaptureResult.CONTROL_AE_MODE_OFF) "manual ISO ${controls.resultIso} � ${controls.resultTimeNs} ns" else if (result.get(CaptureResult.CONTROL_AE_LOCK) == true) "locked" else "auto") + " · WB " +
                     (if (result.get(CaptureResult.CONTROL_AWB_LOCK) == true) "locked" else "auto")
                 latestSnapshot = latestSnapshot.copy(
                     controlInputCount = controlInputs.get(), controlSubmissionCount = controlSubmissions,
@@ -1073,7 +1268,8 @@ class CameraToEncoderExperiment(
             chargingStart = batteryAtStart.charging,
             chargingEnd = battery.charging,
             transport = streamSender?.snapshot(accessUnitSink?.snapshot() ?: AccessUnitSinkSnapshot()),
-            error = currentError
+            error = currentError,
+            linkFailed = linkFailed
         )
         Log.i(
             TAG,
@@ -1121,6 +1317,8 @@ class CameraToEncoderExperiment(
         try { camera?.close() } catch (_: Exception) {}
         camera = null
         try { codec?.stop() } catch (_: Exception) {}
+        handler.removeCallbacks(clearTapFocus)
+        lastFocusResult = null
         try { codec?.release() } catch (_: Exception) {}
         codec = null
         try { inputSurface?.release() } catch (_: Exception) {}
@@ -1149,17 +1347,32 @@ class CameraToEncoderExperiment(
                     val sameClock = kotlin.math.abs(clockAgeUs) < 500_000
                     val permitted = appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                     if (realtime && sameClock && audioClockMatches >= 8 && permitted) {
-                        microphone = com.camsure.profiler.audio.MicrophoneStream(appContext, microphoneInputId, receiverEndpoint,
-                            usbLink, streamSender!!.streamIdentity, microphoneMuted, microphoneMusicMode)
+                        microphone = com.camsure.profiler.audio.MicrophoneStream(
+                            context = appContext,
+                            inputId = microphoneInputId,
+                            endpoint = receiverEndpoint,
+                            link = usbLink,
+                            videoSsrc = streamSender!!.streamIdentity,
+                            initiallyMuted = microphoneMuted,
+                            musicMode = microphoneMusicMode,
+                            codecPreference = microphoneCodecPreference,
+                            stereoRequested = microphoneStereo,
+                            endpointSupportsOpus = receiverSupportsOpus,
+                            peerSupportsModern = { streamSender?.peerSupportsModernFeedback == true }
+                        )
                     } else {
                         val reasons = mutableListOf<String>()
                         if (!permitted) reasons += "microphone permission denied"
                         if (!realtime) reasons += "camera timestamp source=$timestampSource (REALTIME required)"
                         if (audioClockMatches < 8) reasons += "camera/encoder timestamp matches=$audioClockMatches/8 after $audioClockChecks frames"
                         if (!sameClock) reasons += "encoder clock age=${clockAgeUs / 1000} ms (limit 500 ms)"
+                        microphoneUnavailable = true
                         microphoneStatus = "Audio unavailable: " + reasons.joinToString("; ")
                     }
-                } catch (error: Exception) { microphoneStatus = "Audio setup failed: ${error.message}" }
+                } catch (error: Exception) {
+                    microphoneStatus = "Audio setup failed: ${error.message}"
+                    microphoneUnavailable = true
+                }
             }
         }
         encodedFrames++
@@ -1212,6 +1425,43 @@ class CameraToEncoderExperiment(
         val bitrate = if (durationSeconds > 0.0) (encodedBytes * 8.0 / durationSeconds).toLong() else null
         val keyInterval = if (keyframeIntervalsUs.isNotEmpty()) keyframeIntervalsUs.average() / 1_000_000.0 else null
         val battery = readBattery()
+        val transportSnapshot = streamSender?.snapshot(accessUnitSink?.snapshot() ?: AccessUnitSinkSnapshot())
+        val abr = abrController
+        if (abr != null && transportSnapshot != null && encoderReady && !isStopping) {
+            val nacks = transportSnapshot.nackRequestsReceived
+            val kfs = transportSnapshot.keyframeRequestsReceived
+            val slows = transportSnapshot.slowSocketSends
+            val qDrops = transportSnapshot.queue.droppedForOverflow + transportSnapshot.queue.droppedAsStale
+            val nackDelta = (nacks - abrPrevNacks).coerceAtLeast(0L)
+            val kfDelta = (kfs - abrPrevKf).coerceAtLeast(0L)
+            val slowDelta = (slows - abrPrevSlowSends).coerceAtLeast(0L)
+            val qDropDelta = (qDrops - abrPrevQueueDrops).coerceAtLeast(0L)
+            abrPrevNacks = nacks
+            abrPrevKf = kfs
+            abrPrevSlowSends = slows
+            abrPrevQueueDrops = qDrops
+            val nextBitrate = abr.onMetricsTick(
+                lossPermille = transportSnapshot.receiverLossPermille,
+                nackDelta = nackDelta,
+                kfDelta = kfDelta,
+                slowSendDelta = slowDelta,
+                queueDropDelta = qDropDelta
+            )
+            if (nextBitrate != null) {
+                try {
+                    codec?.setParameters(Bundle().apply {
+                        putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, nextBitrate)
+                    })
+                    abrAdjustmentCount++
+                    Log.i(TAG, "ABR adjusted bitrate -> ${nextBitrate / 1000} kbps (loss=${transportSnapshot.receiverLossPermille}‰)")
+                } catch (error: Exception) {
+                    Log.w(TAG, "ABR bitrate parameter update rejected: ${error.message}")
+                }
+            }
+        }
+        val healthFps = transportSnapshot?.currentSenderFps?.toFloat()?.takeIf { it > 0f } ?: encodedFpsValue?.toFloat() ?: 0f
+        val healthKbps = transportSnapshot?.currentRtpBitrateBps?.let { (it / 1000.0).toInt() }?.takeIf { it > 0 } ?: ((bitrate ?: 0L) / 1000L).toInt()
+        refreshHealthTelemetry(battery, healthFps, healthKbps)
         latestSnapshot = latestSnapshot.copy(
             state = currentState,
             audioReport = audioReport(),
@@ -1254,9 +1504,38 @@ class CameraToEncoderExperiment(
             batteryTemperatureCEnd = battery.temperatureC,
             chargingStart = batteryAtStart.charging,
             chargingEnd = battery.charging,
-            transport = streamSender?.snapshot(accessUnitSink?.snapshot() ?: AccessUnitSinkSnapshot())
+            transport = transportSnapshot,
+            activeTargetBitrateBps = abr?.currentBps,
+            abrAdjustments = abrAdjustmentCount
         )
         publish(latestSnapshot)
+    }
+
+    private fun refreshHealthTelemetry(battery: BatteryReading, fps: Float, bitrateKbps: Int) {
+        cachedHealth = com.camsure.profiler.control.PhoneHealthTelemetry(
+            batteryPercent = battery.percent ?: -1,
+            charging = battery.charging == true,
+            batteryTempC = battery.temperatureC?.toFloat() ?: -1f,
+            thermalLevel = currentThermalLevel(),
+            fps = fps,
+            bitrateKbps = bitrateKbps,
+            lens = route.focalLengthLabel ?: route.label
+        )
+    }
+
+    private fun currentThermalLevel(): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return -1
+        val power = appContext.getSystemService(PowerManager::class.java) ?: return -1
+        return when (power.currentThermalStatus) {
+            PowerManager.THERMAL_STATUS_NONE -> 0
+            PowerManager.THERMAL_STATUS_LIGHT -> 1
+            PowerManager.THERMAL_STATUS_MODERATE -> 2
+            PowerManager.THERMAL_STATUS_SEVERE -> 3
+            PowerManager.THERMAL_STATUS_CRITICAL,
+            PowerManager.THERMAL_STATUS_EMERGENCY,
+            PowerManager.THERMAL_STATUS_SHUTDOWN -> 4
+            else -> -1
+        }
     }
 
     private fun publish(snapshot: ExperimentSnapshot) {

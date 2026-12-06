@@ -10,13 +10,44 @@
 #include <codecapi.h>
 #include <wrl/client.h>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <optional>
 #include <stdexcept>
 #include <string>
-#include <fstream>
+#include <thread>
+#include <vector>
 using Microsoft::WRL::ComPtr;
 static void check(HRESULT hr) { if (FAILED(hr)) throw std::runtime_error("HRESULT=" + std::to_string(static_cast<uint32_t>(hr))); }
 static void require(bool ok, const char *why) { if (!ok) throw std::runtime_error(why); }
+static bool force_software_active()
+{
+ const char *v = std::getenv("CAMSURE_FORCE_SOFTWARE");
+ return v && v[0] != '\0' && !(v[0] == '0' && v[1] == '\0');
+}
+static void check_frame_pixels(const camsure::DecodedVideoFrame &frame, uint32_t width, uint32_t height)
+{
+ require(frame.width == width && frame.height == height && frame.owner != nullptr, "Dimensions/ownership");
+ require(frame.data[0] != nullptr && frame.linesize[0] >= width, "Luma plane/stride");
+ const uint8_t y = frame.data[0][size_t(frame.linesize[0]) * 10 + 10];
+ require(y >= 70 && y <= 95, "Decoded luma");
+ if (frame.format == camsure::PixelFormat::NV12) {
+  require(frame.data[1] != nullptr && frame.linesize[1] >= width, "NV12 chroma plane/stride");
+  const uint8_t u = frame.data[1][size_t(frame.linesize[1]) * 5 + 10];
+  const uint8_t v = frame.data[1][size_t(frame.linesize[1]) * 5 + 11];
+  require(u >= 82 && u <= 98, "Decoded NV12 U chroma");
+  require(v >= 172 && v <= 188, "Decoded NV12 V chroma");
+ } else {
+  require(frame.format == camsure::PixelFormat::I420, "Unexpected pixel format");
+  require(frame.data[1] != nullptr && frame.data[2] != nullptr &&
+   frame.linesize[1] >= width / 2 && frame.linesize[2] >= width / 2, "I420 chroma planes/strides");
+  const uint8_t u = frame.data[1][size_t(frame.linesize[1]) * 5 + 5];
+  const uint8_t v = frame.data[2][size_t(frame.linesize[2]) * 5 + 5];
+  require(u >= 82 && u <= 98, "Decoded I420 U chroma");
+  require(v >= 172 && v <= 188, "Decoded I420 V chroma");
+ }
+}
 static std::vector<uint8_t> config(const std::vector<uint8_t> &bytes)
 {
  std::vector<uint8_t> result;
@@ -36,7 +67,7 @@ static std::vector<uint8_t> config(const std::vector<uint8_t> &bytes)
  }
  return result;
 }
-static void test(uint32_t width, uint32_t height, const char *fixture)
+static std::vector<camsure::EncodedVideoAccessUnit> test(uint32_t width, uint32_t height, const char *fixture)
 {
  ComPtr<IMFTransform> encoder;
  check(CoCreateInstance(CLSID_CMSH264EncoderMFT, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&encoder)));
@@ -62,14 +93,14 @@ static void test(uint32_t width, uint32_t height, const char *fixture)
  std::vector<uint8_t> configuration;
  size_t decoded = 0;
  int64_t previous = -1;
+ std::optional<camsure::DecodedVideoFrame> retained;
  auto output = [&](camsure::DecodedVideoFrame frame) {
-  require(frame.width == width && frame.height == height && frame.stride == width, "Dimensions/stride");
-  require(frame.pixels.size() == size_t(width) * height * 3 / 2 && frame.format == camsure::PixelFormat::I420, "I420 ownership");
+  check_frame_pixels(frame, width, height);
+  const bool hw = std::string(decoder->backend()) == "D3D11VA";
+  require(frame.format == (hw ? camsure::PixelFormat::NV12 : camsure::PixelFormat::I420), "Format/backend match");
   require(frame.presentation_time_us > previous, "Output PTS ordering");
   if ((frame.presentation_time_us - 1'000'000) % 33'333 != 0) throw std::runtime_error("Exact source PTS output=" + std::to_string(frame.presentation_time_us));
-  require(frame.pixels[width * 10 + 10] >= 70 && frame.pixels[width * 10 + 10] <= 95, "Decoded luma");
-  require(frame.pixels[size_t(width) * height + 10] >= 82 && frame.pixels[size_t(width) * height + 10] <= 98, "Decoded U chroma");
-  require(frame.pixels[size_t(width) * height * 5 / 4 + 10] >= 172 && frame.pixels[size_t(width) * height * 5 / 4 + 10] <= 188, "Decoded V chroma");
+  if (!retained) retained = frame;
   previous = frame.presentation_time_us; ++decoded;
  };
  auto drain = [&] {
@@ -107,14 +138,41 @@ static void test(uint32_t width, uint32_t height, const char *fixture)
   check(hr); drain();
  }
  check(encoder->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)); drain();
- require(decoded >= 30 && !configuration.empty(), "Decoder did not produce frames/config");
+ require(decoded >= 30 && !configuration.empty() && retained.has_value(), "Decoder did not produce frames/config");
+ check_frame_pixels(*retained, width, height);
  decoder->reset(); previous = -1;
+ check_frame_pixels(*retained, width, height);
  const size_t before = decoded;
  for (auto unit : units) { unit.session_id = 43; decoder->submit(unit, output); }
  require(decoded > before + 29, "Restart recovery");
  decoder->reset();
  auto dependent = units.back(); dependent.keyframe = false; dependent.discontinuity = true;
  decoder->submit(dependent, [&](camsure::DecodedVideoFrame) { throw std::runtime_error("Dependent frame emitted after reset"); });
+
+ // Verify a single corrupted P-frame recovers cleanly on the next IDR without disabling D3D11VA.
+ decoder->reset();
+ decoder->submit(units.front(), [&](camsure::DecodedVideoFrame f) { check_frame_pixels(f, width, height); });
+ auto corrupt = units.back();
+ corrupt.keyframe = false;
+ corrupt.discontinuity = false;
+ corrupt.presentation_time_us += 33'333;
+ corrupt.annex_b = {0x00, 0x00, 0x00, 0x01, 0x41, 0xff, 0xff, 0xff};
+ try { decoder->submit(corrupt, [&](camsure::DecodedVideoFrame) {}); } catch (const std::exception &) {}
+ decoder->reset();
+ size_t recovered = 0;
+ int64_t corrupt_prev = -1;
+ for (auto unit : units) {
+  unit.session_id = 44;
+  decoder->submit(unit, [&](camsure::DecodedVideoFrame f) {
+   check_frame_pixels(f, width, height);
+   require(f.presentation_time_us > corrupt_prev, "Post-corrupt PTS ordering");
+   corrupt_prev = f.presentation_time_us;
+   ++recovered;
+  });
+ }
+ require(recovered >= 30, "Recovery after single corrupt AU");
+ if (!force_software_active()) require(std::string(decoder->backend()) == "D3D11VA", "Single corrupt AU disabled D3D11VA");
+
  if (fixture) {
   std::ofstream file(fixture, std::ios::binary);
   for (const auto &unit : units) {
@@ -126,13 +184,69 @@ static void test(uint32_t width, uint32_t height, const char *fixture)
    file.write(reinterpret_cast<const char *>(unit.annex_b.data()), static_cast<std::streamsize>(unit.annex_b.size()));
   }
  }
- std::printf("PASS: %ux%u backend=%s encoded=%zu decoded=%zu including reset/replay, owned I420 and exact ordered PTS\n", width, height, decoder->backend(), units.size(), decoded);
+ const auto t = decoder->timing();
+ const double convert_avg = t.conversion_count ? t.conversion_total_ms / t.conversion_count : 0.0;
+ std::printf("PASS: %ux%u backend=%s format=%s encoded=%zu decoded=%zu convert-avg=%.3fms (ownership, reset, corrupt recovery, exact PTS)\n",
+  width, height, decoder->backend(), retained->format == camsure::PixelFormat::NV12 ? "NV12" : "I420",
+  units.size(), decoded, convert_avg);
+ return units;
+}
+static void test_four_concurrent_1080p(const std::vector<camsure::EncodedVideoAccessUnit> &units)
+{
+ std::vector<std::string> errors(4);
+ std::vector<std::string> backends(4);
+ std::vector<size_t> counts(4, 0);
+ std::vector<camsure::VideoDecoder::Timing> timings(4);
+ std::vector<std::thread> workers;
+ for (size_t i = 0; i < 4; ++i) {
+  workers.emplace_back([&, i] {
+   try {
+    auto decoder = camsure::make_h264_decoder();
+    for (unsigned pass = 0; pass < 3; ++pass) {
+     int64_t prev = -1;
+     for (auto unit : units) {
+      unit.session_id = 100 + i * 10 + pass;
+      unit.discontinuity = unit.discontinuity && (pass == 0);
+      decoder->submit(unit, [&](camsure::DecodedVideoFrame frame) {
+       check_frame_pixels(frame, 1920, 1080);
+       const bool hw = std::string(decoder->backend()) == "D3D11VA";
+       require(frame.format == (hw ? camsure::PixelFormat::NV12 : camsure::PixelFormat::I420), "Concurrent format mismatch");
+       require(frame.presentation_time_us > prev, "Concurrent PTS ordering");
+       prev = frame.presentation_time_us;
+       ++counts[i];
+      });
+     }
+    }
+    require(counts[i] >= 90, "Concurrent decoder frame count too low");
+    backends[i] = decoder->backend();
+    timings[i] = decoder->timing();
+   } catch (const std::exception &error) {
+    errors[i] = error.what();
+   }
+  });
+ }
+ for (auto &w : workers) w.join();
+ for (size_t i = 0; i < 4; ++i) {
+  if (!errors[i].empty()) throw std::runtime_error("Concurrent decoder " + std::to_string(i) + ": " + errors[i]);
+  if (!force_software_active()) require(backends[i] == "D3D11VA", "Concurrent 1080p expected D3D11VA");
+  const double conv_avg = timings[i].conversion_count ? timings[i].conversion_total_ms / timings[i].conversion_count : 0.0;
+  require(conv_avg < 1.0, "Zero-copy frame handoff exceeded 1 ms");
+ }
+ const double xfer_avg = timings[0].transfer_count ? timings[0].transfer_total_ms / timings[0].transfer_count : 0.0;
+ const double conv_avg = timings[0].conversion_count ? timings[0].conversion_total_ms / timings[0].conversion_count : 0.0;
+ std::printf("PASS: 4 concurrent 1080p decoders (%zu frames total) backend=%s xfer-avg=%.3fms convert-avg=%.3fms\n",
+  counts[0] + counts[1] + counts[2] + counts[3], backends[0].c_str(), xfer_avg, conv_avg);
 }
 int main(int argc, char **argv)
 {
  check(CoInitializeEx(nullptr, COINIT_MULTITHREADED)); check(MFStartup(MF_VERSION));
  int result = 0;
- try { test(1280, 720, nullptr); test(1920, 1080, argc > 1 ? argv[1] : nullptr); test(3840, 2160, argc > 2 ? argv[2] : nullptr); }
+ try {
+  test(1280, 720, nullptr);
+  auto units_1080 = test(1920, 1080, argc > 1 ? argv[1] : nullptr);
+  test(3840, 2160, argc > 2 ? argv[2] : nullptr);
+  test_four_concurrent_1080p(units_1080);
+ }
  catch (const std::exception &error) { std::fprintf(stderr, "FAIL: %s\n", error.what()); result = 1; }
  MFShutdown(); CoUninitialize(); return result;
 }

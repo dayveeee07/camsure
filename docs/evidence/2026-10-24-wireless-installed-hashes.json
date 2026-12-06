@@ -1,0 +1,102 @@
+[
+  {
+    "File": "bin\\64bit\\avcodec-61.dll",
+    "SHA256": "3BC6B90BD00971A35FC7551CC8F17491CCF124258116510D3D32D08E1AEA07B4",
+    "Match": true
+  },
+  {
+    "File": "bin\\64bit\\avutil-59.dll",
+    "SHA256": "41D13113AD2BB62D26110663E300FBC3433CF3407B70F8246EC7A4F0ACC4536B",
+    "Match": true
+  },
+  {
+    "File": "bin\\64bit\\libx264-164.dll",
+    "SHA256": "265D645486ACA27E56279D6E2481BE0E2A7AD1597FD955D0D832C61A3C5207C4",
+    "Match": true
+  },
+  {
+    "File": "bin\\64bit\\obs-camsure.dll",
+    "SHA256": "A8261D690D472939DBC33C257C88495FBA270B61923899B724D39AFAF95C1212",
+    "Match": true
+  },
+  {
+    "File": "bin\\64bit\\obs-camsure.pdb",
+    "SHA256": "B66F4D278FB7A6A6E4D8431E699980B99637A3D1E901BE60E06EFDB1112F799F",
+    "Match": true
+  },
+  {
+    "File": "bin\\64bit\\swresample-5.dll",
+    "SHA256": "C94700D5CC3EFCECBD7BF1740AD094F6EB4D43514D289662B70699E557C3FAE1",
+    "Match": true
+  },
+  {
+    "File": "bin\\64bit\\zlib.dll",
+    "SHA256": "7BAD55043A9AA2862E83D92BE463AB9A8E7132CE0C9C5504790AB286D7A01958",
+    "Match": true
+  },
+  {
+    "File": "data\\licenses\\README.md",
+    "SHA256": "52B21EC8C62BBF9EA0EA269F146C0F2AFC9F948BFBED3DB21E7C105CEE2C63C3",
+    "Match": true
+  },
+  {
+    "File": "data\\licenses\\FFmpeg\\COPYING.GPLv2",
+    "SHA256": "8177F97513213526DF2CF6184D8FF986C675AFB514D4E68A404010521B880643",
+    "Match": true
+  },
+  {
+    "File": "data\\licenses\\FFmpeg\\COPYING.GPLv3",
+    "SHA256": "8CEB4B9EE5ADEDDE47B31E975C1D90C73AD27B6B165A1DCD80C7C545EB65B903",
+    "Match": true
+  },
+  {
+    "File": "data\\licenses\\FFmpeg\\MAINTAINERS",
+    "SHA256": "E03EF7C87E8D8B8980BB6D7FD18BC4942F62BB34F61EBEA802EC4DD479077D58",
+    "Match": true
+  },
+  {
+    "File": "data\\licenses\\x264\\AUTHORS",
+    "SHA256": "3D97683FB0E4551CFB274AE7A2C56D64EE3008CF049778910957A2AEB7DA58F2",
+    "Match": true
+  },
+  {
+    "File": "data\\licenses\\x264\\COPYING",
+    "SHA256": "32B1062F7DA84967E7019D01AB805935CAA7AB7321A7CED0E30EBE75E5DF1670",
+    "Match": true
+  },
+  {
+    "File": "data\\licenses\\zlib\\README",
+    "SHA256": "7960B6B1CC63E619ABB77ACAEA5427159605AFEE8C8B362664F4EFFC7D7F7D15",
+    "Match": true
+  },
+  {
+    "File": "data\\locale\\en-US.ini",
+    "SHA256": "86B8782D5C89E21E0B3D06FDE2515918931992334453006E087A1CB355F3A906",
+    "Match": true
+  },
+  {
+    "File": "data\\receiver\\CamSure.RtpReceiver.deps.json",
+    "SHA256": "78346908DAD452971A76638EC9CA32B6D72B12C1EA5DD279F21704A14B0931F3",
+    "Match": true
+  },
+  {
+    "File": "data\\receiver\\CamSure.RtpReceiver.dll",
+    "SHA256": "4793D4FD2964E6928582E9C4FF239E0E8FF57BECAF6C374C8659AF88E1315E0A",
+    "Match": true
+  },
+  {
+    "File": "data\\receiver\\CamSure.RtpReceiver.exe",
+    "SHA256": "300F443AC4B47F29F5AEA5763B2535056A8ACF3E535F0304FB49E9F255DBA8E5",
+    "Match": true
+  },
+  {
+    "File": "data\\receiver\\CamSure.RtpReceiver.pdb",
+    "SHA256": "85C5CB937C0F07C0AAE5E3237EC35AE83FABF64B6466CB07FD1C1E97EB366F83",
+    "Match": true
+  },
+  {
+    "File": "data\\receiver\\CamSure.RtpReceiver.runtimeconfig.json",
+    "SHA256": "C230A317A54DD960BCBEB5F347F52E18DC665A26F7EFDA2159FCED9A5AC7E097",
+    "Match": true
+  }
+]

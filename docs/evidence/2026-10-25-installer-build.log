@@ -1,0 +1,333 @@
+MSBuild version 18.9.1+a81b43525 for .NET Framework
+
+  obs-camsure.vcxproj -> E:\Game Development\Apps\CamSure\plugins\obs-camsure\build_vs2026\RelWithDebInfo\obs-camsure.dll
+  	Copy obs-camsure to rundir	Copy obs-camsure resources to rundir
+  camsure-audio-clock-test.vcxproj -> E:\Game Development\Apps\CamSure\plugins\obs-camsure\build_vs2026\RelWithDebInfo\camsure-audio-clock-test.exe
+  camsure-audio-converter-test.vcxproj -> E:\Game Development\Apps\CamSure\plugins\obs-camsure\build_vs2026\RelWithDebInfo\camsure-audio-converter-test.exe
+  camsure-decoder-test.vcxproj -> E:\Game Development\Apps\CamSure\plugins\obs-camsure\build_vs2026\RelWithDebInfo\camsure-decoder-test.exe
+  camsure-lifecycle-test.vcxproj -> E:\Game Development\Apps\CamSure\plugins\obs-camsure\build_vs2026\RelWithDebInfo\camsure-lifecycle-test.exe
+  camsure-receiver-process-test.vcxproj -> E:\Game Development\Apps\CamSure\plugins\obs-camsure\build_vs2026\RelWithDebInfo\camsure-receiver-process-test.exe
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/bin/64bit/avcodec-61.dll
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/bin/64bit/avutil-59.dll
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/bin/64bit/swresample-5.dll
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/bin/64bit/libx264-164.dll
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/bin/64bit/zlib.dll
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/data/licenses/FFmpeg
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/data/licenses/FFmpeg/COPYING.GPLv2
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/data/licenses/FFmpeg/MAINTAINERS
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/data/licenses/x264
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/data/licenses/x264/AUTHORS
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/data/licenses/x264/COPYING
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/data/licenses/zlib
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/data/licenses/zlib/README
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/bin/64bit/obs-camsure.dll
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/bin/64bit/obs-camsure.pdb
+-- Up-to-date: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/data
+-- Up-to-date: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/data/licenses
+-- Up-to-date: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/data/licenses/FFmpeg
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/data/licenses/FFmpeg/COPYING.GPLv3
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/data/licenses/README.md
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/data/locale
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/data/locale/en-US.ini
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/data/receiver
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/data/receiver/CamSure.RtpReceiver.deps.json
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/data/receiver/CamSure.RtpReceiver.dll
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/data/receiver/CamSure.RtpReceiver.exe
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/data/receiver/CamSure.RtpReceiver.pdb
+-- Installing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\stage/obs-camsure/data/receiver/CamSure.RtpReceiver.runtimeconfig.json
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  CamSure.RtpReceiver -> E:\Game Development\Apps\CamSure\tools\windows-rtp-receiver\bin\Release\net10.0\win-x64\CamSure.RtpReceiver.dll
+  CamSure.RtpReceiver -> E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\receiver\
+PASS: host broadcast discovery, two receiver replies, selected reply address, nonce, peer rejection and socket teardown/rebind. No physical USB claim.
+PASS: simulated USB selection/ambiguity/subnet, peer isolation, host bind, LAN defaults, generation/discontinuity, retired SSRC and 100ms expiry. No physical USB claim.
+PASS: PCM real pipe, jitter reordering, duplicate/late/stale discard, epoch reset and cancellation.
+PASS: zoom wire fixture, malformed/NaN rejection, real TCP + duplex IPC, ACK/rejection, two-source isolation, disconnect/reconnect without replay, stale nonce and partial-frame cleanup.
+PASS: wireless slot nonce/identity, exclusive claim, RTP/PCM peer/SSRC filtering, renew/release/expiry, malformed packets and automatic CLI.
+PASS: real automatic receiver allocates a UDP port and answers correlated status/claim/busy/renew/release exchanges; timed cleanup.
+PASS: PCM exact PTS/epoch, owned storage, wrong-source/truncated/flag rejection.
+PASS: exact PTS, owned AU, cached SPS/PPS, FU-A, sequence loss/discontinuity, stream restart isolation.
+Inno Setup 6 Command-Line Compiler
+Copyright (C) 1997-2026 Jordan Russell. All rights reserved.
+Portions Copyright (C) 2000-2026 Martijn Laan. All rights reserved.
+Portions Copyright (C) 2001-2004 Alex Yackimoff. All rights reserved.
+https://www.innosetup.com
+
+Compiler engine version: Inno Setup 6.7.3
+Non-commercial use only
+
+Preprocessing
+   Reading file: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\inno\ISPPBuiltins.iss
+Parsing [Setup] section, line 10
+Parsing [Setup] section, line 11
+Parsing [Setup] section, line 12
+Parsing [Setup] section, line 13
+Parsing [Setup] section, line 14
+Parsing [Setup] section, line 21
+Parsing [Setup] section, line 22
+Parsing [Setup] section, line 23
+Parsing [Setup] section, line 25
+Parsing [Setup] section, line 26
+Parsing [Setup] section, line 27
+Parsing [Setup] section, line 28
+Parsing [Setup] section, line 29
+Parsing [Setup] section, line 30
+Parsing [Setup] section, line 31
+Parsing [Setup] section, line 32
+Parsing [Setup] section, line 33
+Parsing [Setup] section, line 34
+Parsing [Setup] section, line 35
+Parsing [Setup] section, line 36
+Parsing [Setup] section, line 37
+Parsing [Setup] section, line 38
+Parsing [Setup] section, line 39
+Parsing [Setup] section, line 40
+Creating output directory: E:\Game Development\Apps\CamSure\plugins\obs-camsure\dist
+Reading file (LicenseFile)
+Reading file (InfoBeforeFile)
+Reading file (WizardImageFile)
+Reading file (WizardSmallImageFile)
+Preparing Setup program executable
+   Verification successful
+   Updating icons (Setup.e32)
+   Updating version info (Setup.e32)
+Determining language code pages
+Parsing [Languages] section, line 43
+   Reading file: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\inno\Default.isl
+   Messages in script file
+Reading default messages from Default.isl
+Parsing [Languages] section, line 43
+   Reading file: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\inno\Default.isl
+Parsing [LangOptions], [Messages], and [CustomMessages] sections
+   Messages in script file
+Reading [Code] section
+Parsing [Files] section, line 46
+Compiling [Code] section
+Creating setup files
+   Verification successful
+   Updating icons (Setup.exe)
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\INSTALL.txt
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\package-manifest.json
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\bin\64bit\avcodec-61.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\bin\64bit\avutil-59.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\bin\64bit\libx264-164.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\bin\64bit\obs-camsure.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\bin\64bit\obs-camsure.pdb
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\bin\64bit\swresample-5.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\bin\64bit\zlib.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\licenses\README.md
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\licenses\FFmpeg\COPYING.GPLv2
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\licenses\FFmpeg\COPYING.GPLv3
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\licenses\FFmpeg\MAINTAINERS
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\licenses\x264\AUTHORS
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\licenses\x264\COPYING
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\licenses\zlib\README
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\locale\en-US.ini
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\CamSure.RtpReceiver.deps.json
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\CamSure.RtpReceiver.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\CamSure.RtpReceiver.exe
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\CamSure.RtpReceiver.pdb
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\CamSure.RtpReceiver.runtimeconfig.json
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\clretwrc.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\clrgc.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\clrgcexp.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\clrjit.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\coreclr.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\createdump.exe
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\hostfxr.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\hostpolicy.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\LICENSE.txt
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\Microsoft.CSharp.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\Microsoft.DiaSymReader.Native.amd64.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\Microsoft.VisualBasic.Core.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\Microsoft.VisualBasic.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\Microsoft.Win32.Primitives.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\Microsoft.Win32.Registry.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\mscordaccore.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\mscordaccore_amd64_amd64_10.0.526.15411.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\mscordbi.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\mscorlib.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\mscorrc.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\msquic.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\netstandard.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.AppContext.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Buffers.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Collections.Concurrent.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Collections.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Collections.Immutable.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Collections.NonGeneric.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Collections.Specialized.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.ComponentModel.Annotations.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.ComponentModel.DataAnnotations.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.ComponentModel.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.ComponentModel.EventBasedAsync.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.ComponentModel.Primitives.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.ComponentModel.TypeConverter.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Configuration.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Console.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Core.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Data.Common.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Data.DataSetExtensions.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Data.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Diagnostics.Contracts.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Diagnostics.Debug.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Diagnostics.DiagnosticSource.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Diagnostics.FileVersionInfo.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Diagnostics.Process.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Diagnostics.StackTrace.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Diagnostics.TextWriterTraceListener.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Diagnostics.Tools.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Diagnostics.TraceSource.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Diagnostics.Tracing.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Drawing.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Drawing.Primitives.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Dynamic.Runtime.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Formats.Asn1.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Formats.Tar.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Globalization.Calendars.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Globalization.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Globalization.Extensions.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.IO.Compression.Brotli.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.IO.Compression.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.IO.Compression.FileSystem.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.IO.Compression.Native.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.IO.Compression.ZipFile.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.IO.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.IO.FileSystem.AccessControl.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.IO.FileSystem.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.IO.FileSystem.DriveInfo.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.IO.FileSystem.Primitives.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.IO.FileSystem.Watcher.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.IO.IsolatedStorage.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.IO.MemoryMappedFiles.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.IO.Pipelines.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.IO.Pipes.AccessControl.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.IO.Pipes.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.IO.UnmanagedMemoryStream.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Linq.AsyncEnumerable.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Linq.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Linq.Expressions.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Linq.Parallel.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Linq.Queryable.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Memory.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Net.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Net.Http.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Net.Http.Json.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Net.HttpListener.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Net.Mail.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Net.NameResolution.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Net.NetworkInformation.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Net.Ping.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Net.Primitives.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Net.Quic.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Net.Requests.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Net.Security.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Net.ServerSentEvents.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Net.ServicePoint.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Net.Sockets.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Net.WebClient.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Net.WebHeaderCollection.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Net.WebProxy.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Net.WebSockets.Client.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Net.WebSockets.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Numerics.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Numerics.Vectors.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.ObjectModel.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Private.CoreLib.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Private.DataContractSerialization.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Private.Uri.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Private.Xml.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Private.Xml.Linq.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Reflection.DispatchProxy.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Reflection.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Reflection.Emit.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Reflection.Emit.ILGeneration.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Reflection.Emit.Lightweight.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Reflection.Extensions.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Reflection.Metadata.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Reflection.Primitives.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Reflection.TypeExtensions.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Resources.Reader.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Resources.ResourceManager.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Resources.Writer.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Runtime.CompilerServices.Unsafe.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Runtime.CompilerServices.VisualC.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Runtime.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Runtime.Extensions.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Runtime.Handles.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Runtime.InteropServices.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Runtime.InteropServices.JavaScript.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Runtime.InteropServices.RuntimeInformation.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Runtime.Intrinsics.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Runtime.Loader.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Runtime.Numerics.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Runtime.Serialization.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Runtime.Serialization.Formatters.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Runtime.Serialization.Json.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Runtime.Serialization.Primitives.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Runtime.Serialization.Xml.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Security.AccessControl.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Security.Claims.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Security.Cryptography.Algorithms.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Security.Cryptography.Cng.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Security.Cryptography.Csp.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Security.Cryptography.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Security.Cryptography.Encoding.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Security.Cryptography.OpenSsl.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Security.Cryptography.Primitives.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Security.Cryptography.X509Certificates.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Security.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Security.Principal.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Security.Principal.Windows.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Security.SecureString.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.ServiceModel.Web.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.ServiceProcess.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Text.Encoding.CodePages.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Text.Encoding.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Text.Encoding.Extensions.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Text.Encodings.Web.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Text.Json.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Text.RegularExpressions.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Threading.AccessControl.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Threading.Channels.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Threading.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Threading.Overlapped.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Threading.Tasks.Dataflow.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Threading.Tasks.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Threading.Tasks.Extensions.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Threading.Tasks.Parallel.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Threading.Thread.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Threading.ThreadPool.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Threading.Timer.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Transactions.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Transactions.Local.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.ValueTuple.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Web.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Web.HttpUtility.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Windows.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Xml.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Xml.Linq.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Xml.ReaderWriter.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Xml.Serialization.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Xml.XDocument.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Xml.XmlDocument.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Xml.XmlSerializer.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Xml.XPath.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\System.Xml.XPath.XDocument.dll
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\ThirdPartyNotices.txt
+   Compressing: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload\data\receiver\WindowsBase.dll
+   Compressing Setup program executable
+   Updating version info (Setup.exe)
+   Updating manifest (Setup.exe)
+
+
+Successful compile (23.547 sec). Resulting Setup program filename is:
+E:\Game Development\Apps\CamSure\plugins\obs-camsure\dist\CamSure-Setup-0.1.0-x64.exe
+
+Algorithm : SHA256
+Hash      : D72646C3490EE83DA4A33D4F232A0C156326508586AC992D3305AD672DDB67E0
+Path      : E:\Game Development\Apps\CamSure\plugins\obs-camsure\dist\CamSure-Setup-0.1.0-x64.exe
+
+Installer: E:\Game Development\Apps\CamSure\plugins\obs-camsure\dist\CamSure-Setup-0.1.0-x64.exe
+Payload: E:\Game Development\Apps\CamSure\plugins\obs-camsure\build-installer\package-3698ba279ee4419db2a1a9d09c59c706\payload

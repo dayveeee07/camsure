@@ -16,13 +16,21 @@ import java.util.concurrent.Executor
 data class DiscoveredReceiver(
     val serviceName: String,
     val address: Inet4Address,
-    val port: Int
+    val port: Int,
+    val slotId: String? = null,
+    val cameraName: String = serviceName,
+    val pcName: String = "",
+    val availability: Int? = null,
+    val network: android.net.Network? = null,
+    val supportsOpus: Boolean = false
 ) {
     val endpoint: FixedReceiverEndpoint
-        get() = FixedReceiverEndpoint(address, port)
+        get() = FixedReceiverEndpoint(address, port, network)
 
     val displayName: String
-        get() = "$serviceName · ${address.hostAddress}:$port"
+        get() = if (slotId == null) serviceName else
+            "$pcName · $cameraName · " + when (availability) { 0 -> "Available"; 2 -> "In use"; else -> "Unavailable" }
+    val identity: String get() = slotId?.let { "$pcName/$it" } ?: serviceName
 }
 
 /** Foreground DNS-SD browse/resolve lifecycle for CamSure's Windows RTP receiver. */
@@ -41,6 +49,17 @@ class NsdReceiverDiscovery(
     private val serviceInfoCallbacks = linkedMapOf<String, NsdManager.ServiceInfoCallback>()
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private var multicastLock: WifiManager.MulticastLock? = null
+    private val serviceDetails = linkedMapOf<String, NsdServiceInfo>()
+    private val probing = mutableSetOf<String>()
+    private val probeWorker = java.util.concurrent.ThreadPoolExecutor(2, 2, 0, java.util.concurrent.TimeUnit.MILLISECONDS,
+        java.util.concurrent.ArrayBlockingQueue(32), java.util.concurrent.ThreadPoolExecutor.AbortPolicy())
+    private val refresh = object : Runnable {
+        override fun run() {
+            if (!isRunning) return
+            serviceDetails.values.toList().forEach(::addResolvedService)
+            mainHandler.postDelayed(this, 3_000)
+        }
+    }
 
     @Volatile
     var isRunning: Boolean = false
@@ -49,6 +68,7 @@ class NsdReceiverDiscovery(
     fun start() {
         if (isRunning) return
         isRunning = true
+        mainHandler.postDelayed(refresh, 3_000)
         acquireMulticastLockWhenRequired()
         publish("Searching the local network for CamSure receivers…")
 
@@ -61,6 +81,7 @@ class NsdReceiverDiscovery(
                 mainHandler.post {
                     if (!isRunning || !isCamSureService(serviceInfo)) return@post
                     val name = serviceInfo.serviceName
+                    if (foundServices.size >= 32 && name !in foundServices) return@post
                     foundServices[name] = serviceInfo
                     if (name !in resolved && name !in pendingResolutions && name !in serviceInfoCallbacks) {
                         resolveServiceInfo(serviceInfo)
@@ -106,6 +127,9 @@ class NsdReceiverDiscovery(
     }
 
     override fun close() {
+        mainHandler.removeCallbacks(refresh)
+        probeWorker.shutdownNow()
+        serviceDetails.clear(); probing.clear()
         if (!isRunning && discoveryListener == null && serviceInfoCallbacks.isEmpty()) {
             releaseMulticastLock()
             return
@@ -208,11 +232,57 @@ class NsdReceiverDiscovery(
             publish("${serviceInfo.serviceName} resolved without a usable IPv4 media endpoint.")
             return
         }
-        resolved[serviceInfo.serviceName] = DiscoveredReceiver(serviceInfo.serviceName, address, port)
-        publish("Resolved ${serviceInfo.serviceName} to ${address.hostAddress}:$port.")
+        val name = serviceInfo.serviceName
+        fun attribute(key: String): String = serviceInfo.attributes[key]?.toString(Charsets.UTF_8).orEmpty().take(192)
+        val slotId = attribute("id").takeIf { attribute("slot") == "1" && WirelessSlotProtocol.validId(it) }
+        val supportsOpus = attribute("audio").split(',').any { it.trim().equals("opus", ignoreCase = true) }
+        if (slotId == null) {
+            resolved[name] = DiscoveredReceiver(name, address, port, supportsOpus = supportsOpus)
+            publish("Camera slots update automatically.")
+            return
+        }
+        serviceDetails[name] = serviceInfo
+        if (!probing.add(name)) return
+        val previous = resolved[name]?.address
+        val candidates = (listOfNotNull(previous) + addresses.filterIsInstance<Inet4Address>() +
+            (0 until 16).mapNotNull { FixedReceiverEndpoint.parseIPv4(attribute("ip$it"))?.address as? Inet4Address })
+            .distinct().take(16)
+        try {
+            probeWorker.execute {
+                var selected: Inet4Address = address
+                var status: Int? = null
+                var selectedNetwork: android.net.Network? = null
+                for (candidate in candidates) {
+                    if (!isRunning || Thread.currentThread().isInterrupted) break
+                    val network = try { localNetwork(candidate) } catch (_: Exception) { null } ?: continue
+                    val response = WirelessSlotLease.probe(FixedReceiverEndpoint(candidate, port, network), slotId)
+                    if (response != null) { selected = candidate; selectedNetwork = network; status = response; break }
+                }
+                val receiver = DiscoveredReceiver(name, selected, port, slotId, attribute("name").ifBlank { "Camera" }, attribute("pc"), status, selectedNetwork, supportsOpus)
+                mainHandler.post {
+                    probing.remove(name)
+                    if (isRunning && name in foundServices && serviceDetails[name] === serviceInfo) {
+                        resolved[name] = receiver
+                        publish("Select a camera slot, then press Start.")
+                    }
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) { probing.remove(name) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun localNetwork(address: InetAddress): android.net.Network? {
+        val manager = appContext.getSystemService(android.net.ConnectivityManager::class.java)
+        return manager.allNetworks.firstOrNull { network ->
+            val capabilities = manager.getNetworkCapabilities(network)
+            capabilities != null && !capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) &&
+                (capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) || capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)) &&
+                manager.getLinkProperties(network)?.routes?.any { it.gateway?.isAnyLocalAddress != false && it.destination.contains(address) } == true
+        }
     }
 
     private fun removeService(name: String) {
+        serviceDetails.remove(name)
         foundServices.remove(name)
         pendingResolutions.remove(name)
         resolved.remove(name)
@@ -238,7 +308,9 @@ class NsdReceiverDiscovery(
         serviceInfo.serviceType.trimEnd('.').equals(SERVICE_TYPE.trimEnd('.'), ignoreCase = true)
 
     private fun publish(message: String) {
-        val snapshot = resolved.values.sortedBy { it.serviceName }
+        val snapshot = resolved.values.toList().asReversed()
+            .sortedBy { if (it.availability == 0) 0 else if (it.availability == 2) 1 else 2 }
+            .distinctBy { it.identity }.sortedWith(compareBy({ it.pcName }, { it.cameraName }))
         if (Looper.myLooper() == Looper.getMainLooper()) onUpdate(snapshot, message)
         else mainHandler.post { if (isRunning || message == "Receiver discovery stopped.") onUpdate(snapshot, message) }
     }

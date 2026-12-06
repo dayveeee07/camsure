@@ -1,5 +1,660 @@
 # PROGRESS.md
 
+## 2026-12-06 — Slice 1: Wireless resilience, ABR, latency profiles, and `CSAO` Opus + FEC audio (`D-046`)
+
+- **Summary of changes:**
+  - **Android ([SenderPolicy.kt](file:///e:/Game%20Development/Apps/CamSure/apps/android/app/src/main/java/com/camsure/profiler/phase4/SenderPolicy.kt), [NackFeedbackProtocol.kt](file:///e:/Game%20Development/Apps/CamSure/apps/android/app/src/main/java/com/camsure/profiler/phase4/NackFeedbackProtocol.kt), [RtpH264Sender.kt](file:///e:/Game%20Development/Apps/CamSure/apps/android/app/src/main/java/com/camsure/profiler/phase4/RtpH264Sender.kt), [AdaptiveBitrateController.kt](file:///e:/Game%20Development/Apps/CamSure/apps/android/app/src/main/java/com/camsure/profiler/phase3/AdaptiveBitrateController.kt), [CameraToEncoderExperiment.kt](file:///e:/Game%20Development/Apps/CamSure/apps/android/app/src/main/java/com/camsure/profiler/phase3/CameraToEncoderExperiment.kt)):** Added Wi-Fi packet burst pacing (`wifiBurstPackets` 12/24), `512 KiB`/`1 MiB` `SO_SNDBUF`, DSCP CS4 (`0x80`), 24-byte `CSNK` v1 selective NACK + 256-slot `RtpRetransmissionBuffer` with single-writer `sendLoop` drain, and live `PARAMETER_KEY_VIDEO_BITRATE` Adaptive Bitrate (`AdaptiveBitrateController`).
+  - **Android Opus & UI ([OpusTransportProtocol.kt](file:///e:/Game%20Development/Apps/CamSure/apps/android/app/src/main/java/com/camsure/profiler/audio/OpusTransportProtocol.kt), [OpusAudioEncoder.kt](file:///e:/Game%20Development/Apps/CamSure/apps/android/app/src/main/java/com/camsure/profiler/audio/OpusAudioEncoder.kt), [NsdReceiverDiscovery.kt](file:///e:/Game%20Development/Apps/CamSure/apps/android/app/src/main/java/com/camsure/profiler/phase4/NsdReceiverDiscovery.kt), [MicrophoneStream.kt](file:///e:/Game%20Development/Apps/CamSure/apps/android/app/src/main/java/com/camsure/profiler/audio/MicrophoneStream.kt), [MainActivity.kt](file:///e:/Game%20Development/Apps/CamSure/apps/android/app/src/main/java/com/camsure/profiler/ui/MainActivity.kt)):** Added API 29+ `MediaCodec` 48 kHz Opus (mono 64 kbps / stereo 96 kbps, 20 ms / `960` samples) over `CSAO` v1 with piggybacked `N-1` FEC, `audio=opus,pcm` mDNS negotiation with automatic `CSAP` fallback, and stream-locked UI controls (`adaptiveBitrateSwitch`, `microphoneCodecSpinner`, `microphoneStereo`) + diagnostics.
+  - **Windows Receiver ([LatencyProfile.cs](file:///e:/Game%20Development/Apps/CamSure/tools/windows-rtp-receiver/LatencyProfile.cs), [NackFeedback.cs](file:///e:/Game%20Development/Apps/CamSure/tools/windows-rtp-receiver/NackFeedback.cs), [RtpReorderBuffer.cs](file:///e:/Game%20Development/Apps/CamSure/tools/windows-rtp-receiver/RtpReorderBuffer.cs), [PcmAudioPipe.cs](file:///e:/Game%20Development/Apps/CamSure/tools/windows-rtp-receiver/PcmAudioPipe.cs), [Program.cs](file:///e:/Game%20Development/Apps/CamSure/tools/windows-rtp-receiver/Program.cs), [DnsSdReceiverAdvertisement.cs](file:///e:/Game%20Development/Apps/CamSure/tools/windows-rtp-receiver/DnsSdReceiverAdvertisement.cs), [WirelessSlot.cs](file:///e:/Game%20Development/Apps/CamSure/tools/windows-rtp-receiver/WirelessSlot.cs)):** Added `ultra-low`/`balanced`/`stable` profiles (`--latency-profile`), `2 MiB` LAN `SO_RCVBUF`, `CSNK` v1 NACK & telemetry, bounded `RtpReorderBuffer` (0-ms fast path, expiry fallback to `CSKF`), `audio=opus,pcm` TXT advertisement, and `CSAO` v1 + `N-1` FEC IPC (`0x4F415343`) forwarding.
+  - **Windows OBS Plugin ([opus-decoder.hpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/src/opus-decoder.hpp), [opus-decoder.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/src/opus-decoder.cpp), [audio-converter.hpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/src/audio-converter.hpp), [audio-session.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/src/audio-session.cpp), [receiver-process.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/src/receiver-process.cpp), [plugin-main.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/src/plugin-main.cpp), [opus-audio.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/tests/opus-audio.cpp)):** Added FFmpeg `AV_CODEC_ID_OPUS` decoder + `PlanarAudioConverter`, stereo/mono planar float OBS submission, and **Wireless latency profile** source property.
+  - **macOS OBS Plugin ([CMakeLists.txt](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/CMakeLists.txt), [wireless-video.hpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/wireless-video.hpp), [wireless-video.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/wireless-video.cpp), [wireless-audio.hpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/wireless-audio.hpp), [wireless-audio.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/wireless-audio.cpp), [macos-camera.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/macos-camera.cpp), [wireless-video-test.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/wireless-video-test.cpp)):** Added `AudioToolbox` `kAudioFormatOpus` decoder (`MacOpusDecoder`), `audio=opus,pcm` Bonjour TXT, `2 MiB` `SO_RCVBUF`, `RtpReorderBuffer` + `CSNK`, `CSAO` v1 + `N-1` FEC + `take_planar`, **Wireless latency profile** source property, and unit tests.
+- **Verification:**
+  - **Android:** `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` passed (**72** unit tests passed including `NackFeedbackProtocolTest`, `AdaptiveBitrateControllerTest`, and `OpusTransportProtocolTest`; `0` lint errors; debug APK built).
+  - **Windows Receiver:** `dotnet build -c Release` (`0` warnings, `0` errors), `--self-test` (all **8** `PASS` results including `CSNK` NACK reorder/expiry and `CSAO` FEC), and `package-receiver.ps1` staged `plugins/obs-camsure/data/receiver/`.
+  - **Windows OBS Plugin:** `cmake --build build_vs2026 --config RelWithDebInfo` (`/WX`, `0` errors); `camsure-audio-clock-test.exe`, `camsure-audio-converter-test.exe`, `camsure-opus-audio-test.exe` (`rmsL=0.350 rmsR=0.177`), `camsure-decoder-test.exe`, `camsure-receiver-process-test.exe`, `run-video-probe.ps1 -Audio -Wireless` (`127` distinct frames), `run-video-probe.ps1 -AudioHot -Wireless` (`179` distinct frames), and `--zoom-obs-test` (`PASS: native OBS zoom integration...`) all passed.
+  - **macOS Portable Probe & Kit:** Repo `camsure-mac-wireless` **1/1** passed; refreshed `plugins/obs-camsure/dist/CamSure-Mac-Intel-WiFi-build-kit.zip` (`18` forward-slash entries) extracted and passed `camsure-mac-wireless` **1/1**.
+- **Open / Next:** Intel macOS OBS build/physical load check and physical Android-to-Windows/macOS 5 GHz soak remain open; **Slice 2** (Multi-Cam OBS Dock overhaul) and **Slice 3** (Multi-Scene overrides) are next (Slice 4 HEVC/4K held until Slices 1–3 complete).
+
+## 2026-12-06 — Wi-Fi & long-service audio resilience (`D-045`)
+
+- **Root causes addressed:**
+  - Tight 30 ms reorder / 100 ms max-age/skew bounds across Android, Windows, and macOS left minimal headroom for 5 GHz Wi-Fi jitter in crowded church rooms.
+  - Uncompressed single-shot `CSAP` v1 UDP audio packets had no QoS priority or redundancy behind H.264 video bursts, and any single transient `IOException` on Android killed `MicrophoneStream` permanently for the rest of the stream.
+  - Un-reanchored phone-to-PC crystal clock drift crossed the 100 ms skew cliff during long services (continuous drops on Windows; full queue clear on macOS).
+  - Gaps >= 15 ms dropped abruptly to `0.0f` silence, and macOS drained only one UDP datagram per `poll()` wakeup alongside synchronous VideoToolbox decoding (`256 KiB` `SO_RCVBUF`).
+- **Changes (backward-compatible `CSAP` v1 992-byte wire format unchanged):**
+  - **Android ([AudioTransportResilience.kt](file:///e:/Game%20Development/Apps/CamSure/apps/android/app/src/main/java/com/camsure/profiler/audio/AudioTransportResilience.kt), [MicrophoneStream.kt](file:///e:/Game%20Development/Apps/CamSure/apps/android/app/src/main/java/com/camsure/profiler/audio/MicrophoneStream.kt)):** Added `AudioTransportPolicy` (Wi-Fi: 24-block queue, 250 ms age limit, 64 KiB `SO_SNDBUF`, DSCP EF `0xB8` / WMM Voice, 10 ms staggered previous-packet redundancy cleared immediately on mute/error, 5-second transient `IOException` send-error budget; USB: 15-block queue, 100 ms age limit, no redundancy, immediate fail-fast stop), `THREAD_PRIORITY_URGENT_AUDIO` capture with 15,360-byte `AudioRecord` ring, `THREAD_PRIORITY_AUDIO` send, and `redundantSent`/`sendErrors` diagnostics. Added unit tests in [MicrophoneStreamPolicyTest.kt](file:///e:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/audio/MicrophoneStreamPolicyTest.kt).
+  - **Windows Receiver ([PcmAudioPipe.cs](file:///e:/Game%20Development/Apps/CamSure/tools/windows-rtp-receiver/PcmAudioPipe.cs), [Program.cs](file:///e:/Game%20Development/Apps/CamSure/tools/windows-rtp-receiver/Program.cs), [PcmAudioSelfTest.cs](file:///e:/Game%20Development/Apps/CamSure/tools/windows-rtp-receiver/PcmAudioSelfTest.cs)):** Added transport-aware buffering (`30` blocks / `60 ms` reorder / `250 ms` max age on LAN; `15` / `30 ms` / `150 ms` on `--transport usb`), newest-beats-oldest overflow eviction, and staggered duplicate/overflow coverage in `PcmAudioSelfTest`.
+  - **Shared Converter & Windows OBS ([audio-converter.hpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/src/audio-converter.hpp), [stream-clock.hpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/src/stream-clock.hpp), [audio-session.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/src/audio-session.cpp), [audio-clock.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/tests/audio-clock.cpp), [audio-converter.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/tests/audio-converter.cpp)):** Added 144-sample (3 ms) `AudioConverter::conceal_gap()` fade-out and `arm_fade_in()` recovery, raised `AudioSession` limits to `250 ms` age/gap and `300 ms` skew, added `StreamClock::reanchor_drift()` after 5 consecutive out-of-window blocks without letting video decoder resets shift `anchor()`, and logged `reanchors=`.
+  - **macOS OBS ([wireless-audio.hpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/wireless-audio.hpp), [wireless-audio.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/wireless-audio.cpp), [macos-camera.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/macos-camera.cpp), [wireless-video-test.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/wireless-video-test.cpp)):** Raised `SO_RCVBUF` to `1 MiB`, drained up to 64 UDP datagrams per `poll()` iteration before VideoToolbox decode (clearing queued units on lease changes), raised `WirelessAudio` to `30` blocks / `60 ms` reorder / `250 ms` age / `300 ms` skew with `reanchor_clock()` preserving fresh queued blocks on >= 300 ms drift, added smooth gap concealment, and logged `audio-dup`/`audio-exp`/`audio-skew`/`audio-concealed`.
+- **Verification:**
+  - **Android:** `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` passed (**63/63** unit tests across 14 suites including `MicrophoneStreamPolicyTest`, 0 skipped, 0 lint errors, debug APK built).
+  - **Windows Receiver:** `dotnet build` (0 warnings, 0 errors), `--self-test` (**8/8** suites passed), and `package-receiver.ps1` staged `plugins/obs-camsure/data/receiver/`.
+  - **Windows OBS Plugin:** `cmake --build plugins\obs-camsure\build_vs2026 --config RelWithDebInfo` (0 warnings, 0 errors); `camsure-audio-clock-test.exe`, `camsure-audio-converter-test.exe`, `camsure-decoder-test.exe`, `camsure-receiver-process-test.exe`, `run-video-probe.ps1 -Audio -Wireless` (`156` distinct frames), `run-video-probe.ps1 -AudioHot -Wireless` (`176` distinct frames), and `run-video-probe.ps1 -Audio` (`156` distinct frames, `audio blocks=590 tone=492 silence=98 drift-adjusted=3 shared-timeline-samples=154 isolated-source-blocks=0`) all passed.
+  - **macOS Portable Probe:** Repo `camsure-mac-wireless` **1/1** passed; refreshed `plugins/obs-camsure/dist/CamSure-Mac-Intel-WiFi-build-kit.zip` (`58,540` bytes) extracted and passed `camsure-mac-wireless` **1/1**.
+- **Open:** Physical Android-to-Windows/macOS live-service soak (verifying rebuilt APK + Windows/macOS OBS plugins over a full service on 5 GHz Wi-Fi).
+
+## 2026-12-06 — Fix macOS CSC2 control/tally/dock startup race and dock styling
+
+- **Root cause:** On macOS
+  ([macos-camera.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/macos-camera.cpp)),
+  `Receiver::receive()` required an already-received RTP video packet
+  (`has_media_peer` / `media_ssrc`) before accepting `CSC2` `HELLO`, and
+  Android's `RemoteZoomClient` started immediately on camera session
+  configuration before the first encoded RTP packet arrived. Rejecting that
+  initial `HELLO` caused `RemoteZoomClient` to fall back permanently to `CSZ1`
+  for the rest of the stream, leaving `control_active == false`, all dock cue
+  and camera controls unusable on macOS, and the Android tally pill stuck on
+  **OBS STATUS UNKNOWN**.
+- **Changes:**
+  - Added portable `ControlHandshake` in
+    [control-v2.hpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/control-v2.hpp)
+    and
+    [control-v2.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/control-v2.cpp)
+    (with unit coverage in `control_handshake_with_slot()` in
+    [wireless-video-test.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/wireless-video-test.cpp))
+    to authorize `CSC2` against the `CSWS` slot lease (`slot.owns_stream(...)`)
+    and defer an early `HELLO` up to 1500 ms until the lease claim completes.
+  - Updated
+    [macos-camera.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/macos-camera.cpp)
+    to pass initial OBS tally into `Receiver`, retry paired ephemeral UDP+TCP
+    binds up to 8 times, set `SO_NOSIGPIPE` on accepted control sockets, sync
+    leases before TCP handling while preserving matching unestablished clients,
+    enforce pre-`HELLO` / reply timeouts, and log `CSC2` connect/reject/close
+    events.
+  - Updated
+    [camera-dock.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/src/camera-dock.cpp)
+    so `CameraRow::apply_reply_visuals()` updates row border styling through
+    `sync_row_style()` instead of wiping `row_frame_style()` on 500 ms
+    refreshes, null-guards `obs_source_get_uuid()` in tally lookups, and falls
+    back to `dock->parentWidget()` when resolving the `QDockWidget`.
+  - Updated
+    [RemoteZoomClient.kt](file:///e:/Game%20Development/Apps/CamSure/apps/android/app/src/main/java/com/camsure/profiler/control/RemoteZoomClient.kt)
+    so an unconfirmed `CSZ1` fallback retries `CSC2` instead of latching
+    `CSZ1` permanently after a transient early close, verified by
+    `recoversCsc2AfterEarlyCloseAndRejectedCsz1Fallback` in
+    [ControlProtocolV2Test.kt](file:///e:/Game%20Development/Apps/CamSure/apps/android/app/src/test/java/com/camsure/profiler/control/ControlProtocolV2Test.kt).
+- **Verification:**
+  - macOS portable protocol probe (`CAMSURE_MAC_PROTOCOL_TEST_ONLY=ON`):
+    `camsure-mac-wireless` **1/1** passed.
+  - Windows OBS plugin (`RelWithDebInfo` `/WX`): built `obs-camsure.dll` with 0
+    warnings/errors; `CamSure.RtpReceiver.dll --zoom-obs-test` against real
+    `libobs`, `camsure-audio-clock-test.exe`,
+    `camsure-audio-converter-test.exe`, and `camsure-receiver-process-test.exe`
+    all passed.
+  - Android: `.\gradlew.bat testDebugUnitTest lintDebug` passed (**60/60** unit
+    tests across 13 suites, 0 skipped, 0 lint errors).
+  - Refreshed `plugins/obs-camsure/dist/CamSure-Mac-Intel-WiFi-build-kit.zip`
+    (`57,220` bytes, including `src/audio-converter.hpp`); extracted archive
+    built and passed `camsure-mac-wireless` **1/1**.
+  - **GitHub Actions macOS build (`codex/macos-wifi-build`):** Pushed fixes to
+    `codex/macos-wifi-build` (final commit `647bcc1968d568e995212c075fdfc23f90b571cb`).
+    Workflow run `47609913234` (`https://github.com/dayveeee07/camsure/actions/runs/47609913234`)
+    passed all 3 jobs (`Intel`, `AppleSilicon`, and `Publish macOS Release`),
+    updating GitHub Release `v1.0.0-macos`:
+    - `CamSure-Mac-Intel-v1.0.0.zip` (`140,180` bytes)
+    - `CamSure-Mac-AppleSilicon-v1.0.0.zip` (`132,879` bytes)
+- **Open:** Physical Mac OBS (`obs-camsure.plugin` from `v1.0.0-macos`) +
+  Android phone rehearsal for dock cues, camera controls, and live tally
+  transitions remains open.
+
+## 2026-12-06 — Camera cue discoverability and smaller Android tally
+
+- The installed Windows plugin matched the earlier cue build. The OBS log
+  confirmed dock registration, and the user found the CamSure dock.
+- Added **Tools → CamSure Camera Cues** as a second way to open the shared
+  dock. Each camera row now places **Send cue** directly below its name and
+  tally. Source properties point to the Tools shortcut on both platforms.
+- Android uses a compact tally badge and speech-bubble button near the top
+  edge. The reply menu opens from the bubble. Active cues show in a compact
+  banner and the full-preview border is removed.
+- Windows plugin build and macOS portable protocol probe passed. Android
+  assembled the debug APK, passed lint and passed all 59 unit tests using
+  the available cached AAPT2 binary. Built
+  `CamSure-Setup-Crew-Cues-UI-x64.exe` with the verified self-contained
+  receiver from the preceding installer. Physical phone layout acceptance
+  remains open.
+- Added immediate cue-change transmit parity in
+  [macos-camera.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/macos-camera.cpp),
+  updated [BETA-INSTALL.md](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/BETA-INSTALL.md)
+  and [README.md](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/README.md)
+  to match **Tools → CamSure Camera Cues** / **Send cue** and the compact
+  Android reply UI, and refreshed
+  `plugins/obs-camsure/dist/CamSure-Mac-Intel-WiFi-build-kit.zip` (including
+  shared `src/` dock/cue files). Both the repo portable probe and the extracted
+  standalone build-kit probe passed `camsure-mac-wireless` (**1/1**). Native
+  Intel macOS `.plugin` compilation, OBS load, and physical phone/OBS rehearsal
+  remain open.
+- Upgraded dock camera replies in
+  [camera-dock.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/src/camera-dock.cpp)
+  to a dedicated color-coded pill (`✓ READY`, `● NEED A MOMENT`,
+  `✕ CAN’T GET SHOT`, `▲ NEED HELP`) with a 3-second arrival border pulse,
+  urgent row left-border accent (`Can’t get shot` / `Need help`), and
+  click-to-acknowledge dismissal. Rebuilt the Windows plugin (0 warnings,
+  0 errors; `camsure-lifecycle-test` 4-source D3D11 + `--zoom-obs-test`,
+  `camsure-audio-clock-test`, `camsure-audio-converter-test`,
+  `camsure-receiver-process-test`, and staged `CamSure.RtpReceiver --self-test`
+  8/8 all passed), rebuilt `CamSure-Setup-Crew-Cues-UI-x64.exe` (`39,089,386`
+  bytes, SHA256
+  `F16F03F8ADABA0BA3E27F0F2D7F98AD09B16958A24CFCB284F836A3F193061AA`), and
+  refreshed `CamSure-Mac-Intel-WiFi-build-kit.zip` (`48,911` bytes, verified
+  1/1 with the repo and extracted portable probes). Physical OBS visual and
+  live two-phone acceptance remain open.
+
+## 2026-12-06 — Camera tally and two-way crew cues
+
+- Implemented **ON AIR**, **PREVIEW**, **OFF AIR** and **OBS STATUS UNKNOWN**
+  on the Android camera screen. Tally follows OBS Program and the selected
+  Studio Mode preview. The cue overlay and replies also work when the phone
+  screen saver is active.
+- The shared Windows/macOS dock sends **Stand by**, **Hold shot**, or a
+  saved/custom **Next shot** or **Move now** to one camera. Android sends
+  **Ready**, **Need a moment**, **Can’t get shot** and **Need help** to its
+  own row. Move-now cues expire after 15 seconds. A replaced cue or control
+  reconnect cannot receive a reply left over from the previous cue/session.
+- Host verification passed. Android assembled the debug APK, ran 59 unit
+  tests and passed lint. Windows built the OBS plugin and receiver; receiver
+  self-tests covered two-source cue isolation, stale nonce rejection, the
+  reply round trip and unknown tally after OBS disconnect. The native
+  libobs zoom/lifecycle probe also passed. The portable macOS protocol probe
+  passed on Windows.
+- Built the Windows manual-install ZIP with the matching self-contained
+  receiver. The staged receiver passed the same self-test suite.
+- Built `CamSure-Setup-Crew-Cues-x64.exe` with the standard Windows installation
+  location and app ID. The isolated upgrade replaced older plugin and receiver
+  DLLs, matched all 210 packaged file hashes and preserved an unrelated file.
+- macOS build configuration enables the shared dock and the Intel workflow
+  uses the matching OBS Qt dependencies. Native macOS build/load, physical
+  two-phone OBS Studio Mode switching, screen visibility and operator practice
+  remain open. Follow [the rehearsal in TESTING.md](TESTING.md#camera-tally-and-two-way-cues--2026-12-06).
+
+## 2026-12-01 — Phase E: Windows All-Resolution D3D11VA Decode, Zero-Extra-Copy Native `NV12`, & 4-Camera Stress Proof (`D-043`)
+- **Implemented:**
+  - Updated [video-decoder.hpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/src/video-decoder.hpp) and [video-decoder.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/src/video-decoder.cpp) to enable `D3D11VA` across 720p/1080p/4K, pass ref-counted native `NV12` (or software `I420`) `AVFrame` planes with zero extra CPU copy, distinguish `HardwareDecodeError` from up to 2 transient corrupt-packet resets, and preserve the `CAMSURE_FORCE_SOFTWARE` escape hatch.
+  - Updated [video-session.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/src/video-session.cpp) to submit native `VIDEO_FORMAT_NV12` / `VIDEO_FORMAT_I420` to OBS, log `backend`/`format`, and throttle periodic stats logs to 10 s after the initial 10 s window.
+  - Updated [decoder.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/tests/decoder.cpp) and [lifecycle.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/tests/lifecycle.cpp) with NV12/I420 ownership/pixel validation, single corrupt-AU recovery without losing `D3D11VA`, a 4-thread concurrent `1080p` decoder test, and `--video-4cam` live 4-source `libobs` stress test; fixed Windows PowerShell 5.1 `Start-Process` handle caching in [run-video-probe.ps1](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/tests/run-video-probe.ps1).
+- **Automated Verification (current workspace, RTX 3060 host):**
+  - **OBS plugin build (`/WX`):** `cmake --build plugins\obs-camsure\build_vs2026 --config RelWithDebInfo` succeeded (0 warnings, 0 errors).
+  - **Decoder suite (`camsure-decoder-test.exe`):**
+    - `D3D11VA` (`NV12`): 720p (`convert-avg=0.002ms`), 1080p (`convert-avg=0.003ms`), 4K (`convert-avg=0.014ms`), transient corrupt-AU recovery preserving `D3D11VA`, and 4 concurrent 1080p decoders (`420` frames total, `xfer-avg=4.890ms`, `convert-avg=0.002ms`) all passed.
+    - `CAMSURE_FORCE_SOFTWARE=1` (`software` + `I420`): 720p, 1080p, 4K, and 4 concurrent 1080p decoders (`420` frames total) all passed (`convert-avg=0.001ms`).
+  - **Real `libobs` integration probes:**
+    - `run-video-probe.ps1` (1080p): **PASS** (`D3D11VA` + `NV12`, `148` distinct frames, exit code `0`).
+    - 4K UHD (`--video-4k`): **PASS** (`D3D11VA` + `NV12`, `pixel-copy-convert-avg/max=0.003/0.014ms`, `125` distinct frames).
+    - 1080p + Audio (`--video-audio`): **PASS** (`D3D11VA` + `NV12`, `audio blocks=590`, `shared-timeline-samples=126`, `126` distinct frames). *(Note: an earlier `--video-audio` run failed once on the 10-iteration idle-pipe teardown loop at `Partial reader test pipe connection`, then passed on retry.)*
+    - 4 Concurrent 1080p OBS Sources (`--video-4cam`): **PASS** (`D3D11VA` + `NV12`, `frames=[42,41,42,40]`, `pixel-copy-convert-avg=0.002–0.003ms`, clean shutdown).
+  - **Regressions:** `--zoom-obs-test`, `camsure-audio-clock-test.exe`, `camsure-audio-converter-test.exe`, `camsure-receiver-process-test.exe`, and `CamSure.RtpReceiver --self-test` (8/8) all passed.
+- **Open Physical Checks:** Live multi-camera rehearsal/soak in OBS Studio with physical Android phones (`1–4` cameras at 30 fps) to verify GPU load, zero-flicker bulb exposure/WB, remote OBS Dock controls, and multi-hour stability.
+
+## 2026-12-01 — Phase D: Capability-Gated Remote Camera Controls in OBS Dock (`D-042`)
+- **Implemented:**
+  - **Android:** Extended [ControlProtocolV2.kt](file:///e:/Game%20Development/Apps/CamSure/apps/android/app/src/main/java/com/camsure/profiler/control/ControlProtocolV2.kt), [RemoteZoomClient.kt](file:///e:/Game%20Development/Apps/CamSure/apps/android/app/src/main/java/com/camsure/profiler/control/RemoteZoomClient.kt), [ScreenSaver.kt](file:///e:/Game%20Development/Apps/CamSure/apps/android/app/src/main/java/com/camsure/profiler/ui/ScreenSaver.kt), [CameraToEncoderExperiment.kt](file:///e:/Game%20Development/Apps/CamSure/apps/android/app/src/main/java/com/camsure/profiler/phase3/CameraToEncoderExperiment.kt), and [MainActivity.kt](file:///e:/Game%20Development/Apps/CamSure/apps/android/app/src/main/java/com/camsure/profiler/ui/MainActivity.kt) with active-route capability manifests, state sync, fail-closed `applyRemoteControlCommand`, remote screen-saver `0`/`1`/`2` switching, and remote lens switching; guarded `CameraControls` capability discovery against null JVM framework keys.
+  - **Windows Receiver:** Updated [ZoomControl.cs](file:///e:/Game%20Development/Apps/CamSure/tools/windows-rtp-receiver/ZoomControl.cs) and [ZoomControlSelfTest.cs](file:///e:/Game%20Development/Apps/CamSure/tools/windows-rtp-receiver/ZoomControlSelfTest.cs) to forward all `CSC2` capability/state fields and queue validated `cmd`/`val` commands by `(ssrc, nonce)`.
+  - **Windows OBS Plugin & Shared Dock:** Added [camera-dock-types.hpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/src/camera-dock-types.hpp); updated [camera-dock.hpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/src/camera-dock.hpp), [camera-dock.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/src/camera-dock.cpp), [zoom-control.hpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/src/zoom-control.hpp), [zoom-control.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/src/zoom-control.cpp), and [plugin-main.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/src/plugin-main.cpp) with per-camera **Dim** button and collapsible **Controls** drawer (Focus, Auto/Manual Exposure, WB/Kelvin/Locks, Lens switch, OIS/EIS, Anti-flicker, Torch).
+  - **macOS Plugin:** Updated [control-v2.hpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/control-v2.hpp), [control-v2.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/control-v2.cpp), [macos-camera.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/macos-camera.cpp), [CMakeLists.txt](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/CMakeLists.txt), and [wireless-video-test.cpp](file:///e:/Game%20Development/Apps/CamSure/plugins/obs-camsure/macos/wireless-video-test.cpp) for `CSC2` remote capabilities/commands and optional shared Dock compilation (`CAMSURE_MAC_ENABLE_DOCK`).
+- **Automated Verification (current workspace):**
+  - Android: `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` passed (**57/57** unit tests passing, 0 lint errors, debug APK built at `apps/android/app/build/outputs/apk/debug/app-debug.apk`).
+  - Windows receiver: `dotnet build` (0 warnings, 0 errors), `--self-test` (**8/8** checks PASS including end-to-end `CSC2` `wb_mode=incandescent` over IPC + TCP and two-source isolation), and `package-receiver.ps1` passed.
+  - Windows OBS plugin (`/WX`): `cmake --build plugins\obs-camsure\build_vs2026 --config RelWithDebInfo` built `obs-camsure.dll` cleanly; `--zoom-obs-test` passed against real `libobs`; all 4 native unit executables (`camsure-audio-clock-test.exe`, `camsure-audio-converter-test.exe`, `camsure-decoder-test.exe`, `camsure-receiver-process-test.exe`) passed.
+  - macOS portable probe: `cmake` + `ctest --test-dir plugins\obs-camsure\macos\build_probe -C RelWithDebInfo --output-on-failure` passed (**1/1** `camsure-mac-wireless`).
+- **Open Physical Checks:** Real phone + Windows OBS Studio (and Intel macOS `CAMSURE_MAC_ENABLE_DOCK=ON` build) end-to-end verification of remote focus/exposure/WB/lens/torch/dim controls and confirm macOS plugin Dock UI.
+
+## 2026-12-01 — Phase C: Live On-Air Tally, Identify & Phone Health Telemetry (`CSC2` v1)
+
+Status: implemented across Android, Windows receiver, Windows OBS plugin/dock,
+and macOS protocol/receiver; automated unit, self-test, native `libobs`, and
+portable MSVC probe checks pass. Physical phone + OBS Studio Mode / Dock checks
+and Intel macOS `.plugin` compilation remain open.
+
+- **Android (`ControlProtocolV2.kt`, `RemoteZoomClient.kt`, `TallyOverlayView.kt`,
+  `ScreenSaver.kt`, `CameraToEncoderExperiment.kt`, `MainActivity.kt`):**
+  - Added `CSC2` v1 framed protocol with automatic `CSZ1` fallback for legacy
+    receivers and lock-free cached `PhoneHealthTelemetry` (battery %, charging,
+    battery temp °C, API 29+ thermal level, FPS, bitrate, lens label).
+  - Added `TallyOverlayView` showing Red (`LIVE`) / Green (`PREVIEW`) borders in
+    normal preview, low-luminance corner dots during ScreenSaver Dim/Black mode,
+    and a 3-second **IDENTIFY CAMERA** card on demand.
+- **Windows Receiver (`ControlV2.cs`, `ZoomControl.cs`, `Program.cs`, `ZoomControlSelfTest.cs`):**
+  - Multiplexed `CSC2` v1 alongside `CSZ1` on both the TCP media port and
+    `<pipe>-zoom` duplex pipe with immediate wakeups on Tally/Identify/Zoom
+    changes and forwarding of receiver `gaps` and `kfreq` stats.
+- **Windows OBS Plugin & Dock (`zoom-control.hpp`, `zoom-control.cpp`, `plugin-main.cpp`,
+  `camera-dock.hpp`, `camera-dock.cpp`):**
+  - Added `TallyState` (`Idle`/`Preview`/`Program`), `PhoneTelemetry`, and
+    `trigger_identify()` on `ZoomControl`, with automatic `CSZ1` fallback on
+    legacy receivers.
+  - Upgraded `CameraRow` in the **CamSure** OBS Dock with `LIVE` / `PVW` / `IDLE`
+    badges, **Identify** button, and amber/red warning highlights for battery and
+    thermal telemetry.
+- **macOS Receiver (`control-v2.hpp`, `control-v2.cpp`, `macos-camera.cpp`,
+  `CMakeLists.txt`, `wireless-video-test.cpp`):**
+  - Added non-blocking in-process `CSC2` TCP listener on the source media port,
+    driving live Tally + **Identify camera** + `PhoneHealth` status in source
+    properties.
+- **Verification:**
+  - Android: `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` passed
+    (**56 / 56** JVM unit tests across 13 suites including `ControlProtocolV2Test`;
+    0 lint errors; built `apps/android/app/build/outputs/apk/debug/app-debug.apk`).
+  - Windows Receiver: `dotnet build` (0 warnings/errors), `--self-test` passed
+    all 8 suites including new `CSC2` tally/identify/telemetry and two-source
+    isolation tests; staged via `package-receiver.ps1`.
+  - Windows OBS Plugin: `cmake --build plugins\obs-camsure\build_vs2026 --config RelWithDebInfo`
+    succeeded with `/WX` (`obs-camsure.dll`); `--zoom-obs-test` passed against real
+    `libobs` (`camsure-lifecycle-test.exe`), verifying `CSC2`→`CSZ1` compatibility
+    and two-source isolation.
+  - macOS Portable Probe: `camsure-mac-wireless` CTest passed **1 / 1** on
+    Windows MSVC including `control_v2` tests.
+
+## 2026-11-30 — Phase B: Stage image quality & framing assists (Android)
+
+Status: implemented, unit-tested, lint-clean, and packaged into debug APK.
+Physical stage-lighting, OIS/EIS, and audio-meter tests remain open.
+
+- **White Balance (`WhiteBalance.kt`, `CameraControls.kt`, `MainActivity.kt`):**
+  - Added capability-gated Camera2 WB presets (`Auto`, `Bulbs`, `Fluorescent`,
+    `Warm Fluo`, `Daylight`, `Cloudy`, `Shade`) plus manual Kelvin (`2500K–8000K`
+    in 100K steps via `RggbChannelVector`) when `MANUAL_POST_PROCESSING` and
+    color-correction keys are exposed.
+  - Expanded the `"wb"` bottom editor with preset chips, Kelvin ruler (when
+    manual), and existing AWB Lock (when in Auto).
+- **Anti-Flicker, Stabilization & Shutter Detents (`StageControls.kt`, `Exposure.kt`, `CameraControls.kt`, `MainActivity.kt`):**
+  - Added capability-gated Settings selectors for **Anti-flicker** (`Auto`,
+    `50 Hz`, `60 Hz`, `Off`), **Optical stabilization (OIS)**, and **Digital
+    stabilization (EIS)** (`Camera default`, `On`, `Off`), applied live without
+    restarting the camera/encoder session.
+  - Added canonical flicker-safe shutter detent chips (`1/30`, `1/50`, `1/60`,
+    `1/100`, `1/120`, `1/250`, `1/500`) clamped to active sensor/30 fps bounds
+    inside the `"shutter"` editor.
+- **Framing Guides & Live Mic Meter (`FramingOverlayView.kt`, `MicrophoneStream.kt`, `CameraToEncoderExperiment.kt`, `MainActivity.kt`):**
+  - Added touch-transparent `FramingOverlayView` aligned to
+    `PreviewGeometry.Frame` with **Off**, **Rule of thirds**, and **Thirds +
+    lyrics safe area** modes persisted in Settings (**Framing grid**).
+  - Exposed normalized block peak and 1-second clip state from
+    `MicrophoneStream.meterReading()` and rendered a compact live `MIC` bar on
+    the preview while microphone streaming is active.
+- **Verification:**
+  - `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` passed: **52 / 52**
+    JVM unit tests across 12 suites (including new `WhiteBalanceTest` and
+    expanded `ExposureTest` shutter-detent checks), 0 lint errors, and built
+    `apps/android/app/build/outputs/apk/debug/app-debug.apk`.
+
+## 2026-11-30 — Phase A: Wi-Fi glitch recovery (`CSKF` v1) and 30 fps bitrate control
+
+Status: implemented, host-tested across Android, Windows receiver, and macOS
+protocol probe, and staged for Windows receiver. Physical phone-to-OBS Wi-Fi
+packet-drop recovery timing and encoder bitrate comparisons remain open.
+
+- **Android (`KeyframeFeedbackProtocol.kt`, `BitratePreset.kt`, `RtpH264Sender.kt`,
+  `CameraToEncoderExperiment.kt`, `MainActivity.kt`):**
+  - Added 24-byte `CSKF` v1 parser and 250 ms `KeyframeRequestLimiter`.
+  - Added a daemon feedback reader on `RtpH264Sender`'s existing `DatagramSocket`
+    validating peer endpoint and SSRC, triggering `MediaCodec` sync frames
+    (`PARAMETER_KEY_REQUEST_SYNC_FRAME`) on the camera handler, and reporting
+    `keyframeRequestsReceived` / `keyframeRequestsApplied` in transport diagnostics.
+  - Kept 30 fps as the production target and added a persisted Settings
+    **Video bitrate** selector (`Auto`, `4`, `6`, `8`, `12`, `16` Mbps), locked
+    while streaming and passed through to live lens handoffs.
+  - Added `KEY_PRIORITY = 0` and API 29+ `KEY_MAX_B_FRAMES = 0` encoder hints
+    with automatic fallback retry if `MediaCodec.configure()` rejects them.
+- **Windows Receiver (`KeyframeFeedback.cs`, `WirelessSlot.cs`, `Program.cs`,
+  `ReceiverSelfTest.cs`):**
+  - Emits rate-limited (250 ms) `CSKF` v1 requests back to the active RTP sender
+    on sequence gaps, out-of-order discontinuity, incomplete/stale AUs, clearing
+    on IDR completion and resetting on stream/slot changes; logs `kf-req=...`.
+- **macOS Receiver (`wireless-video.hpp`, `wireless-video.cpp`, `macos-camera.cpp`,
+  `wireless-video-test.cpp`):**
+  - Emits rate-limited (250 ms) `CSKF` v1 requests on RTP loss or VideoToolbox
+    decode resets (`reason=2`), cleared on IDR recovery; logs `kf-req=...`.
+- **Verification:**
+  - Android: `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` passed
+    (48/48 unit tests across 11 suites including `KeyframeFeedbackProtocolTest`
+    and `BitratePresetTest`; `lintDebug` passed with 0 errors; built
+    `apps/android/app/build/outputs/apk/debug/app-debug.apk`).
+  - Windows Receiver: `dotnet build` (0 warnings, 0 errors) and
+    `dotnet run --project tools\windows-rtp-receiver --no-build -- --self-test`
+    passed all 8 self-test suites including `CSKF` gap/cooldown/IDR-clear checks;
+    staged to `plugins/obs-camsure/data/receiver/` via `package-receiver.ps1`.
+  - macOS Protocol Probe: `camsure-mac-wireless` CTest passed 1/1 on Windows
+    MSVC (`CAMSURE_MAC_PROTOCOL_TEST_ONLY=ON`). Intel macOS `.plugin` build and
+    live OBS run remain open on the Mac host.
+
+## 2026-11-30 — Intel macOS Wi-Fi video
+
+Status: implementation prepared and portable protocol probe passed on Windows
+with MSVC. The Intel Ventura build, OBS load, and real-phone acceptance are open.
+
+- Added the macOS OBS source, Bonjour discovery and existing wireless slot
+  lease exchanges, bounded H.264 reassembly, and VideoToolbox decoding.
+- Verified lease claim, busy, renewal, video feedback, release, expiry and
+  peer/SSRC filtering. The probe also checked exact PTS, clock and sequence
+  wrap, FU-A, STAP-A, stale fragments and recovery after loss or malformed RTP.
+- The separate Windows receiver self-test timed out in USB broadcast discovery
+  on this host. The macOS build uses a separate target and the Windows receiver
+  source was left untouched by this slice.
+- The [Mac build guide](../plugins/obs-camsure/macos/README.md) covers locally
+  building against Intel OBS without paid Apple credentials. Next evidence is
+  ten-minute recordings at 720p/30 and 1080p/30 and Wi-Fi recovery on the
+  Ventura Mac.
+- Added a workflow for an Intel Ventura plugin ZIP on
+  `codex/macos-wifi-build`. [GitHub Actions run 46317692062](https://github.com/dayveeee07/camsure/actions/runs/46317692062)
+  stopped before runner startup because the repository owner's account was
+  locked over a billing issue. macOS compilation and the ZIP are still open.
+
+## 2026-11-30 — CamSure controls in the OBS Docks menu
+
+The Windows plugin registers **Docks > CamSure**. The dock lists each CamSure
+source in the current scene collection with its connection status, microphone
+status, and zoom slider. A slider follows the phone's reported range and
+addresses the source UUID and current zoom session. Setup remains in source
+properties. The dock stops polling when hidden.
+
+Portable OBS 32.2.2 confirmed registration. A Qt widget probe with libobs
+fixture sources passed empty, two-source, rename, removal, separate status and
+zoom, disconnect, hide/show, and teardown checks. Standalone libobs and local
+IPC/TCP tests also passed four-source lifecycle and two-source zoom isolation.
+The updated Windows installer built and all eight packaged receiver self-tests
+passed. Interactive OBS inspection and physical phone zoom remain open. Identify
+is a follow-up dock feature.
+
+## 2026-11-29 — Android preview framing and camera gestures
+
+Status: implemented and packaged. The camera screen saves a choice between
+**Fit to stream** and the default **Full screen**. The toggle adjusts the local
+preview without reopening the camera or encoder. Pinch uses the normal zoom
+range and ruler. Tapping the preview temporarily requests autofocus at that
+point on supported lenses in automatic focus mode. Manual focus and focus lock
+take precedence.
+
+The Android debug APK built, all 42 unit tests passed, and lint reported zero
+errors and 41 warnings. An API 36 emulator with a virtual camera showed the
+expected full-screen crop and fitted viewport in portrait. It retained Fit after
+relaunch and switched back to Full screen. Physical gesture behavior and a
+framing comparison with live OBS video remain open.
+
+## 2026-11-29 — Setup and microphone UI cleanup
+
+Status: implemented, host-verified, and packaged. Android Settings now uses the
+same active-stream check as the camera screen. Connection type, slot, lens,
+resolution, and capture options stay locked between retry attempts. The **Stop
+reconnecting** action cancels recovery from Settings. Android microphone copy
+shows permission, mute, readiness, or the actual input of recently sent audio.
+Capture counters and clock details remain in Diagnostics. OBS labels reception
+off, waiting for video, waiting for the phone microphone, and receiving audio.
+README-SETUP.md and the quickstart now lead with the same automatic wireless setup.
+
+Validation passed Android debug assembly, 39 unit tests, and lint with zero
+errors and 41 warnings. The Windows installer built and its packaged receiver
+self-tests passed. The managed OBS probe verified waiting/off status and the
+wireless hot-audio probe verified receiving/off status, monotonic video, and audio
+pause/resume. The latter observed 177 video frames, 344 audio blocks, and zero
+audio blocks on the isolated source. No host regressions observed. Physical
+phone UI and listening remain open. The next UI pass can address camera control
+labels and OBS Advanced grouping. Builds were produced in the workspace.
+
+## 2026-11-29 — Automatic wireless reconnect on Android and OBS
+
+Status: implemented, host-verified, and packaged. Android shows Sending,
+Live in OBS, and Reconnecting for managed wireless slots. After a link failure,
+it retries the same PC/source slot for up to 20 seconds while foregrounded.
+Stop, backgrounding, and surface loss cancel that intent. Each new attempt uses
+a fresh camera/encoder run and SSRC. OBS confirms only recent video submitted
+for the active receiver epoch and reserved SSRC. It restarts an unexpectedly
+exited automatic receiver up to three times and honors explicit Stop. Legacy
+wireless renewal, manually configured sources, and USB retain compatibility.
+
+Validation passed Android debug APK assembly, 39 unit tests, and lint with zero
+errors and 44 warnings. The native build and self-contained receiver self-tests
+passed. A real libobs/D3D11 probe confirmed Sending then Live for two stream
+epochs, interrupted its own helper, confirmed the same slot through two more
+epochs with the replacement helper, and verified explicit Stop. This final run
+followed correction of the feedback mapping handle's lifetime. Automatic and
+manual managed source lifecycle regressions passed. The wireless A/V replay
+observed 110 distinct video frames and 592 audio blocks, with zero audio on the
+unrelated source. Host logs are under `plugins/obs-camsure/build_vs2026`.
+
+The matching debug APK and `CamSure-Setup-0.1.0-x64.exe` are built in the workspace.
+The Windows package includes the earlier PCM reorder fix. Installer SHA256 is
+`940D7C08529C5352C91F052E190F768D51B60B29BA46F5CA60054F50B7CFBEBB`.
+The artifacts were not deployed. Physical phone rediscovery and recovery across
+a real Wi-Fi or OBS interruption remain open under WIRELESS_CONNECTION_TESTING.md.
+
+## 2026-11-29 — Windows microphone reorder deadline
+
+Status: implemented and host-verified. The existing PCM receiver releases
+timestamp predecessors when a queued block reaches the 30 ms reorder deadline.
+This removes the extra hold a newly arrived predecessor could impose on already
+buffered audio. The worker sleeps when the queue is empty. The 10-block capacity,
+100 ms freshness guard, packet and pipe formats, and native A/V clock are retained.
+Receiver reports now distinguish late, duplicate, overflow, expired, queue-cleared,
+and failed-write blocks. Skipped source sequence numbers measure missing blocks
+at release and can include both sender and receiver drops.
+
+Validation passed the receiver build and self-tests, including real pipe order,
+sequence wrap/gaps, and epoch reset. A same-host comparison of 24 synthetic pairs
+per build reduced the median additional wait for an already 25 ms-old block
+behind a late predecessor from 31.5 ms to 15.6 ms. The single-block comparison
+measured 15.5 ms before and 15.6 ms after. Synthetic wireless A/V through libobs
+passed with 159 video frames and 591 audio blocks, and the hot-toggle probe passed
+with 175 video frames and 329 audio blocks. Both saw zero audio on the unrelated
+source. No host regressions observed. The affected second-PC symptom remains
+unconfirmed. The next audio slice can use the drop counters to distinguish
+transport gaps from receiver or pipe drops.
+
+## 2026-10-25 — Double-click Windows OBS plugin installer
+
+Status: IMPLEMENTED, production EXE built; isolated installation/update/uninstall
+and packaged libobs/receiver host tests PASS. Interactive elevation/Apps registration
+and clean destination-PC real-camera acceptance NOT RUN. User authorized replacing
+manual copying with easy setup; D-034 changes packaging only.
+
+Added plugins/obs-camsure/build-installer.ps1 and installer/camsure.iss. The script
+builds the existing native target, stages a fresh private complete payload, publishes
+the receiver self-contained for win-x64, bundles exact .NET 10.0.5 license/notices,
+checks required DLL/data/runtime files and records 210 payload SHA256 hashes.
+Manual data/receiver and stage remain framework-dependent. No runtime pipeline,
+Android, transport, audio or camera behavior changed. Production setup installs
+to the fixed ProgramData plugin root, provides a stable Windows Apps uninstall
+identity, and blocks install/update/uninstall while OBS or receiver is running.
+It does not kill processes, write OBS core DLLs/scenes/profiles or change firewall
+rules. Updated simple README/setup and developer instructions; preserved prior
+dirty changes. No commit/push or installation over the existing plugin.
+
+Artifact: plugins/obs-camsure/dist/CamSure-Setup-0.1.0-x64.exe, 38,442,234 bytes
+(36.7 MiB), SHA256 D72646C3490EE83DA4A33D4F232A0C156326508586AC992D3305AD672DDB67E0.
+Compiled using the officially signed Pyrsys B.V. Inno Setup 6.7.3 compiler,
+downloaded to the ignored build folder in portable mode. CamSure EXE is unsigned.
+
+Validation PASS: native rebuild; private packaged receiver full host self-tests;
+separate test installer (fixed workspace destination, no elevation/Apps registry)
+rejects running OBS and redirected install path with exit 7 before payload writes;
+fresh install and update both match all 210 payload hashes; update restores a
+changed packaged file and preserves an unrelated sentinel; installed receiver
+self-tests pass with global .NET discovery disabled; uninstall blocks while OBS
+runs, then removes all package files and preserves sentinel. Packaged native
+DLL/data/private receiver pass real libobs/D3D11 four-source diagnostic lifecycle,
+automatic wireless and managed Start/Stop/save-load/cleanup probes. PowerShell
+parser and scoped whitespace checks pass. Initial receiver UDP readiness test
+failed inside restricted sandbox; full tests pass outside sandbox without source
+changes. Evidence: evidence/2026-10-25-installer-{build,acceptance,native-diagnostic,
+native-wireless-auto,native-managed}.log, installer-manifest.json and installer-sha256.txt.
+
+Next: run production setup on a destination PC with OBS x64 installed; verify
+administrator prompt, Apps registration/update/uninstall and matching-APK named-slot
+discovery, real image, optional audio and recovery. Firewall prompt/managed network
+policy remain environment-specific. Signing and exact corresponding-source public
+release compliance remain open; no public release or new physical qualification claimed.
+
+## 2026-10-24 — Live OBS microphone reception toggle installed
+
+Status: IMPLEMENTED, host-tested, staged and installed; physical listening/video
+cadence acceptance OPEN. User authorized changing microphone reception during
+streaming. D-033 supersedes the old pre-Start audio setting restriction only.
+
+The OBS microphone checkbox remains editable while reception runs. An audio-only
+update preserves the video session, receiver, zoom, pipe identity and shared
+clock. Video-only startup now anchors that clock from the start, allowing audio
+to join later without rebasing timestamps. Audio allocates lazily on first enable;
+disable pauses/cancels/disconnects only its pipe worker and sleeps on a condition
+variable without a video-thread join. Re-enable gets fresh local audio/converter
+state against the continuing video clock. Full teardown still joins normally.
+Phone capture/permissions/input selection, PCM framing, conversion algorithm,
+receiver media queues and OBS mixer gain/mute/monitoring are unchanged. A short
+in-flight/OBS-buffered tail may finish after disable; mixer mute remains separate.
+No new APK is required. Receiver edits are host replay-test dispatch only.
+
+Validation PASS: native build; live managed checkbox/toggle/receiver preservation;
+automatic wireless lifecycle; shared-clock and converter clean-tone/jitter/drift
+tests. Real libobs/D3D11 reserved-wireless hot-toggle probe: disabled startup,
+late enable, two pause/resume cycles, silent off intervals with advancing video,
+monotonic video timestamps, resumed/shared-timeline audio, twenty rapid toggles,
+isolated-source silence and paused/partial-reader teardown. Observed 154 distinct
+video frames and 315 audio blocks (255 tone/60 silence), 88 shared-timeline samples.
+Separate unchanged induced-loss/SSRC-restart A/V regression passes: 128 distinct
+video frames, 591 audio blocks, three drift-adjusted blocks, 127 shared-timeline
+samples and zero isolated-source audio blocks. These are host results, not proof
+of audible transitions or phone performance. Initial test assertions combined
+intentional packet-loss recovery with the toggle window and required a settled
+slow drift estimator across short audio segments; separated the two tests so
+both behaviors retain their independent acceptance checks. Initial video/error
+logs are preserved. No production video/queue/resampling workaround was added.
+
+User closed OBS normally for installation. Backed up the installed package under
+plugins/obs-camsure/build_vs2026/install-backups/20261024-045858-before-live-microphone.
+All twenty installed package files match stage; actual installed libobs managed
+test passes editable microphone and receiver-preserving on/off. Evidence:
+evidence/2026-10-24-live-microphone-{native-build,hot-av,hot-obs,av-regression,
+installed-obs}.log and installed-hashes.json. OBS left closed, scenes/profiles
+untouched, prior dirty work/raw evidence preserved; no commit/push.
+
+Next: reopen OBS, leave phone microphone enabled, toggle Receive this camera's
+microphone during actual streaming and follow AUDIO_TESTING.md. Physical sound,
+clicks/tail duration, video continuity, USB/LAN and long-run A/V remain OPEN.
+
+## 2026-10-24 — Wireless discovery installation mismatch corrected
+
+User reports phone detects nothing and confirms the new APK is installed.
+Live PC checks found OBS running the older installed plugin/receiver: installed
+native SHA256 B2E3F50B4CEAD762691863729D0167FD0B01628B6677BDCEFB2DE3FCF1225FAE
+and receiver 05F8E766E20864BFB2662091BCC9AD729C5533EBCB6B99DB46031B3BF891C4CE
+did not match the staged wireless pair. No receiver process was running. The
+current OBS log showed old source startup and zero input video; no phone was
+attached over ADB. This establishes a deployment mismatch, not a firewall fault.
+
+User closed OBS normally. Rechecked processes, backed up the old bin/data under
+plugins/obs-camsure/build_vs2026/install-backups/20261024-044525-before-automatic-wireless,
+then copied the complete staged package to ProgramData/obs-studio/plugins/obs-camsure.
+All twenty installed files match stage; evidence/2026-10-24-wireless-installed-hashes.json.
+The actual installed DLL/data/receiver passes isolated libobs --wireless-auto:
+independent automatic named sources, hidden adapter/port setup, legacy preservation,
+duplicate/Stop/rename/save-load/cleanup. Evidence: 2026-10-24-wireless-installed-obs-tests.log.
+No OBS scene/profile files were edited and OBS was left closed.
+
+Read-only scene inspection found the saved DAVE collection's CamSure Camera has
+live_video=true but no managed_receiver/wireless_auto settings. Compatibility
+therefore retains its legacy external mode. One-time activation: reopen OBS,
+rename the desired source Cam A if wanted, enable Manage receiver in OBS, retain
+Automatic wireless; the receiver should start automatically without adapter/port
+selection. Alternatively create a fresh CamSure source. User-confirmed actual
+phone discovery/image after this activation remains OPEN. No code change,
+firewall modification, phone install, commit or push in this correction.
+
+## 2026-10-23 — Automatic wireless camera slots
+
+Status: IMPLEMENTED, host-tested and staged; physical phone/frontend acceptance
+OPEN. User authorized proceeding after agreeing that wireless operation should
+require no adapter, address or port entry. D-032 records the bounded change.
+
+New pristine CamSure sources explicitly become managed automatic LAN sources;
+existing configured external/diagnostic sources, including implicit external
+settings, retain their behavior. New/saved automatic sources start independent
+receivers with UUID pipes and OS-assigned UDP ports. Named DNS-SD advertisements
+span eligible Ethernet/Wi-Fi interfaces and refresh links, including initially
+absent links. Source UUID and PC name identify the role across address/label
+changes; source rename updates its advertisement on next receiver Start/load.
+Source Stop stays stopped until Start or another source/OBS load. No scene edits.
+
+Android starts foreground discovery automatically, displays PC/camera names and
+availability, probes eligible local routes, deduplicates slots, remembers the role,
+and keeps manual address/port under Advanced. A missing remembered slot is never
+silently replaced. Normal Start requires an available choice; capture-only timed
+Diagnostics remains possible. CSWS v1 query/claim/renew/release reserves exact
+installation/token/peer/SSRC before media starts. Heartbeats run separately from
+media/Camera2; five-second expiry and three failed-renewal termination prevent
+stale ownership. Endpoint-bound Android sockets keep optional microphone and zoom
+on the selected wireless network. Existing RTP/PCM, queues, AU/decoder/timing and
+image/audio conversion are unchanged. USB retains explicit setup and binding.
+
+Validation PASS: Android assembleDebug/testDebugUnitTest/lintDebug, 38 tests with
+zero failures/errors; lint 0 errors/43 warnings. Native build; receiver self-tests
+including real automatic port/status/claim/busy/renew/release; staged real process
+readiness/collision/Stop/restart/automatic two-owner tests; staged libobs automatic
+Cam A/B startup without adapter/port, legacy external preservation, hidden Advanced
+fields, duplicate identity, Stop isolation, rename/restart, saved identity/autostart
+and teardown. Existing manual/managed-pair/diagnostic lifecycle regressions pass.
+Synthetic reserved wireless RTP + optional PCM -> AU -> decoder -> real libobs/
+D3D11 passes with 159 distinct observed frames, induced loss, SSRC restart,
+stop-cleared output, audio tone/mute/drift/isolation and ten idle/partial removals.
+These are host measurements, not phone cadence/latency or multicast delivery proof.
+
+Evidence: `evidence/2026-10-23-wireless-*.log` and artifact hashes. Initial checks
+exposed compile/API26 issues, sandbox compiler/socket restrictions and external
+test fixtures inheriting new defaults; corrected before final passing checks.
+No known host regressions remain. Real phone discovery, AP/firewall/OEM behavior,
+dual-adapter routing, older-API NSD, ten-minute actual video/audio and sustained
+multicamera performance remain unqualified. Reservation does not assert decoded
+OBS output; phone streaming still says check OBS. Sustained link/receiver loss
+or backgrounding requires fresh Start; automatic capture restart is not added.
+
+Matching APK: apps/android/app/build/outputs/apk/debug/app-debug.apk. Complete
+plugin package: plugins/obs-camsure/stage/obs-camsure. Not installed or committed/
+pushed. Pre-existing dirty files and raw evidence preserved. Next: install the
+matched pair with OBS closed and follow WIRELESS_CONNECTION_TESTING.md on the
+actual phone/PC setup; no additional feature slice started.
+
+## 2026-10-18 — Phone and second-laptop setup guide
+
+Documentation complete: added root README-SETUP.md covering the existing debug
+APK, direct phone installation, Windows plugin folder layout, runtime requirements,
+LAN setup, optional USB tethering, troubleshooting and new-laptop acceptance checks.
+Extended existing README.txt with APK instructions and a pointer to the full guide.
+Verified APK/output metadata and staged native dependency filenames exist; checked
+steps against Android/plugin READMEs and OBS connection instructions. No rebuild,
+installation or physical new-laptop test performed. Existing dirty changes retained.
+Next: transfer the prepared APK/plugin and run the ten-minute/recovery check on the
+target phone/laptop; package compatibility and runtime operation remain unverified there.
+
+## 2026-10-08 — Camera-screen manual Dim shortcut
+
+Added compact transparent Dim beside top-right Settings/dots. It activates Dim
+immediately during streaming without changing saved mode or idle delay. Double-tap
+and Back restore the existing saver. Utilities hide during manual editing;
+portrait Start/Stop and landscape selector reservations account for the new button.
+Camera surface/session, stream quality, transport and audio remain unchanged.
+Physical layout/touch/OBS continuity acceptance OPEN; no install or commit/push.
+assembleDebug/lintDebug PASS (1m7s); scoped diff check PASS. Updated debug APK
+available under apps/android/app/build/outputs/apk/debug/app-debug.apk.
+Next: manual Dim matrix in TESTING.md.
+
+
+## 2026-10-07 — Foreground Dim / Black screen saving
+
+Implementation present; physical acceptance and measured savings OPEN.
+Added Settings > Screen saving: Normal/Dim/Black, idle Off/30s/1m/2m and
+Activate now. Defaults preserve normal display. Choices persist; active saving
+does not. Dedicated ScreenSaver overlays the attached preview, consumes touches,
+lowers only app-window brightness and hides system bars. Double-tap/Back restores;
+Settings, background, stop/failure cancel timing and restore previous brightness.
+Accessibility click restores with touch exploration. Streaming ownership, preview
+target, resolution/FPS/bitrate, transport and audio are unchanged.
+No physical OBS/phone test or battery/thermal measurement performed. Actual
+screen-off streaming and preview suppression remain separate future work.
+Final assembleDebug and lintDebug PASS (50s); lint reports 0 errors/42 existing
+warnings, with none in ScreenSaver. Scoped git diff --check PASS. APK rebuilt at
+apps/android/app/build/outputs/apk/debug/app-debug.apk. Not installed; no commit/push.
+Unrelated untracked evidence is preserved. Next: TESTING.md screen-saving physical
+matrix and matched battery runs.
+
+
 ## 2026-10-07 — Top-right utilities hidden during manual editing
 
 User approved returning Settings/dots to top-right and hiding them while any

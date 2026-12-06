@@ -397,6 +397,12 @@ internal class BoundedAccessUnitQueue(
         }
     }
 
+    fun wakeup() {
+        synchronized(lock) {
+            lock.notifyAll()
+        }
+    }
+
     fun isClosedAndEmpty(): Boolean = synchronized(lock) { closed && items.isEmpty() }
 
     fun abort() {

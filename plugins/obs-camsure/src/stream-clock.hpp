@@ -17,6 +17,13 @@ public:
   std::lock_guard<std::mutex> lock(mutex);
   if (!ready || session != epoch) { session = epoch; pts_origin = pts; obs_origin = now; ready = true; }
  }
+ std::optional<uint64_t> reanchor_drift(uint64_t epoch, int64_t pts, uint64_t obs_ns) {
+  std::lock_guard<std::mutex> lock(mutex);
+  if (!ready || session != epoch) return {};
+  pts_origin = pts;
+  obs_origin = obs_ns;
+  return obs_origin;
+ }
  std::optional<uint64_t> map(uint64_t epoch, int64_t pts) {
   std::lock_guard<std::mutex> lock(mutex);
   if (!ready || session != epoch || pts < pts_origin) return {};

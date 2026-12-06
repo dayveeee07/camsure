@@ -5,6 +5,7 @@
 #include <iphlpapi.h>
 #include "receiver-process.hpp"
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <stdexcept>
 
@@ -31,6 +32,11 @@ bool token(const std::string &value, size_t maximum) {
  });
 }
 bool ipv4(const std::string &value) { IN_ADDR address{}; return InetPtonA(AF_INET, value.c_str(), &address) == 1; }
+std::string hex(const std::string &value) {
+ const char *digits = "0123456789abcdef"; std::string result;
+ for (unsigned char c : value) { result += digits[c >> 4]; result += digits[c & 15]; }
+ return result;
+}
 }
 std::vector<ReceiverAdapter> receiver_adapters() {
  ULONG size = 16 * 1024;
@@ -66,16 +72,26 @@ ReceiverProcess::ReceiverProcess(std::string executable, ReceiverConfig config) 
 }
 ReceiverProcess::~ReceiverProcess() { request_stop(); if (worker.joinable()) worker.join(); }
 std::string ReceiverProcess::status() const { std::lock_guard<std::mutex> lock(mutex); return message; }
+void ReceiverProcess::note_video(uint64_t session) {
+ std::lock_guard<std::mutex> lock(mutex);
+ if (video_feedback) {
+  const auto marker = (session << 32) | static_cast<uint32_t>(GetTickCount64());
+  InterlockedExchange64(static_cast<volatile LONGLONG *>(video_feedback.get()), static_cast<LONGLONG>(marker));
+ }
+}
 std::string ReceiverProcess::diagnostics() const { std::lock_guard<std::mutex> lock(mutex); return detail; }
 void ReceiverProcess::run(std::string executable, ReceiverConfig config) noexcept {
  try {
-  if (config.port < 1 || config.port > 65535 || !token(config.pipe, 64)) throw std::runtime_error("Invalid media port or AU pipe name.");
+  if (config.port < 0 || (!config.automatic_wireless && config.port < 1) || config.port > 65535 || !token(config.pipe, 64)) throw std::runtime_error("Invalid media port or AU pipe name.");
   auto adapters = receiver_adapters();
   auto selected = std::find_if(adapters.begin(), adapters.end(), [&](const auto &a) { return a.key == config.adapter_key; });
-  if (selected == adapters.end()) throw std::runtime_error("Selected adapter/address is unavailable. Refresh and select explicitly.");
-  if (std::count_if(adapters.begin(), adapters.end(), [&](const auto &a) { return a.address == selected->address; }) != 1)
+  if (!config.automatic_wireless && selected == adapters.end()) throw std::runtime_error("Selected adapter/address is unavailable. Refresh and select explicitly.");
+  if (!config.automatic_wireless && std::count_if(adapters.begin(), adapters.end(), [&](const auto &a) { return a.address == selected->address; }) != 1)
    throw std::runtime_error("PC address is assigned to multiple adapters; choose an unambiguous address.");
-  if (!token(selected->id, 128)) throw std::runtime_error("Unsupported adapter identifier.");
+  if (!config.automatic_wireless && !token(selected->id, 128)) throw std::runtime_error("Unsupported adapter identifier.");
+  if (config.automatic_wireless && (config.usb || config.slot_id.size() != 32 ||
+      !std::all_of(config.slot_id.begin(), config.slot_id.end(), [](unsigned char c) { return std::isxdigit(c); }) ||
+      config.slot_name.empty() || config.slot_name.size() > 192)) throw std::runtime_error("Invalid wireless camera slot identity or name.");
   if (config.usb && (!selected->ethernet || (!config.peer.empty() && !ipv4(config.peer)))) throw std::runtime_error("USB requires a tethering Ethernet adapter; check Advanced for a manual phone IPv4.");
   const auto path = std::filesystem::u8path(executable);
   if (!path.is_absolute() || !std::filesystem::is_regular_file(path)) throw std::runtime_error("Packaged receiver is missing. Install the entire CamSure package.");
@@ -84,6 +100,16 @@ void ReceiverProcess::run(std::string executable, ReceiverConfig config) noexcep
   const std::string stop_name = "Local\\CamSure-stop-" + suffix, ready_name = "Local\\CamSure-ready-" + suffix;
   Handle requested(CreateEventA(nullptr, TRUE, FALSE, stop_name.c_str()));
   Handle listening_event(CreateEventA(nullptr, TRUE, FALSE, ready_name.c_str()));
+  Handle video_mapping;
+  if (config.automatic_wireless) {
+   const auto name = "Local\\CamSure-video-" + suffix;
+   video_mapping.value = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(uint64_t), name.c_str());
+   if (!video_mapping.value) throw std::runtime_error("Cannot create receiver video feedback.");
+   auto *view = MapViewOfFile(video_mapping.value, FILE_MAP_WRITE, 0, 0, sizeof(uint64_t));
+   if (!view) throw std::runtime_error("Cannot map receiver video feedback.");
+   std::lock_guard<std::mutex> lock(mutex);
+   video_feedback = std::shared_ptr<void>(view, [](void *address) { UnmapViewOfFile(address); });
+  }
   Handle job(CreateJobObjectW(nullptr, nullptr));
   if (!requested.value || !listening_event.value || !job.value) throw std::runtime_error("Cannot create receiver lifecycle handles.");
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{}; limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -96,9 +122,15 @@ void ReceiverProcess::run(std::string executable, ReceiverConfig config) noexcep
   Handle input(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &security, OPEN_EXISTING, 0, nullptr));
   if (input.value == INVALID_HANDLE_VALUE || !SetHandleInformation(output.value, HANDLE_FLAG_INHERIT, 0))
    throw std::runtime_error("Cannot isolate receiver I/O handles.");
-  std::string args = " --bind " + selected->address + " --port " + std::to_string(config.port) + " --obs-pipe " + config.pipe +
+  std::string args = " --bind " + (config.automatic_wireless ? std::string("0.0.0.0") : selected->address) + " --port " + std::to_string(config.automatic_wireless ? 0 : config.port) + " --obs-pipe " + config.pipe +
    " --stop-event " + stop_name + " --ready-event " + ready_name;
+  if (!config.usb) {
+   const std::string profile = (config.latency_profile == "ultra-low" || config.latency_profile == "stable")
+    ? config.latency_profile : std::string("balanced");
+   args += " --latency-profile " + profile;
+  }
   if (config.usb) args += " --transport usb --adapter " + selected->id + (config.peer.empty() ? " --peer-auto" : " --peer " + config.peer) + " --receive-buffer-kib 256";
+  if (config.automatic_wireless) args += " --automatic-wireless --slot-id " + config.slot_id + " --slot-name-hex " + hex(config.slot_name);
   auto command = L"\"" + path.wstring() + L"\"" + std::wstring(args.begin(), args.end());
   SIZE_T attributes_size = 0;
   InitializeProcThreadAttributeList(nullptr, 1, 0, &attributes_size);
@@ -139,12 +171,12 @@ void ReceiverProcess::run(std::string executable, ReceiverConfig config) noexcep
   while (WaitForSingleObject(child.value, 50) == WAIT_TIMEOUT) {
    drain();
    if (!ready.load() && WaitForSingleObject(listening_event.value, 0) == WAIT_OBJECT_0) {
-    ready.store(true); std::lock_guard<std::mutex> lock(mutex); message = config.usb ? "Waiting for phone over USB — tap Find PC in CamSure" : "Waiting for phone — " + selected->address + ":" + std::to_string(config.port);
+    ready.store(true); std::lock_guard<std::mutex> lock(mutex); message = config.automatic_wireless ? "Waiting for phone — select " + config.slot_name + " in CamSure" : config.usb ? "Waiting for phone over USB — tap Find PC in CamSure" : "Waiting for phone — " + selected->address + ":" + std::to_string(config.port);
    }
    if (!stop.load() && GetTickCount64() - began > 15000 && !ready.load()) {
     std::lock_guard<std::mutex> lock(mutex); message = "Connection failure: receiver startup timed out. Retry."; failure = true; stop.store(true);
    }
-   if (!stop.load() && GetTickCount64() - checked > 1000) {
+   if (!config.automatic_wireless && !stop.load() && GetTickCount64() - checked > 1000) {
     checked = GetTickCount64();
     auto current = receiver_adapters();
     if (std::none_of(current.begin(), current.end(), [&](const auto &a) { return a.key == config.adapter_key; })) {

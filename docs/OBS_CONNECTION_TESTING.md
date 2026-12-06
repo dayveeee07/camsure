@@ -1,5 +1,10 @@
 # OBS connection setup — 2026-10-01
 
+2026-10-23: new and saved automatic wireless sources use
+[named camera slots without adapter/port entry](WIRELESS_CONNECTION_TESTING.md).
+The explicit Start/adapter instructions below remain the manual/USB workflow.
+External receivers remain supported; no existing scene files were edited.
+
 Status: source/build and host tests pass; OBS frontend and physical LAN/USB
 acceptance OPEN. Existing device-specific 720p/1080p evidence is not a pass for
 this new process-management workflow. 4K remains experimental.

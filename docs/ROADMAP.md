@@ -235,6 +235,10 @@ A disconnect/restart of one camera does not stop the others.
 
 # Phase 8 — Camera Control Dock
 
+The first dock pass lists CamSure sources with connection status, microphone
+status, and capability-gated zoom. Broader controls and four-phone acceptance
+remain part of this phase.
+
 ## Goal
 
 Make four-camera operation practical.
@@ -361,4 +365,4 @@ controls as part of USB qualification. Native USB remains a possible future fall
 
 2026-10-04: bounded OBS source-property remote zoom implemented under D-028.
 Host TCP/IPC/ACK/source-isolation coverage is separate from physical acceptance.
-Remote focus/exposure, management dock and Phase 6 device acceptance remain open.
+Remote focus/exposure, expanded dock controls and Phase 6 device acceptance remain open.

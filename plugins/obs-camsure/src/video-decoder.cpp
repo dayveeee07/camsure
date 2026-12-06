@@ -12,6 +12,11 @@ extern "C" {
 #include <chrono>
 #include <algorithm>
 namespace camsure {
+struct HardwareDecodeError : std::runtime_error { using std::runtime_error::runtime_error; };
+static bool force_software_env() {
+ const char *v = std::getenv("CAMSURE_FORCE_SOFTWARE");
+ return v && v[0] != '\0' && !(v[0] == '0' && v[1] == '\0');
+}
 static void check(int result) {
  if (result < 0) { char error[AV_ERROR_MAX_STRING_SIZE]{}; av_strerror(result, error, sizeof(error)); throw std::runtime_error(error); }
 }
@@ -21,6 +26,7 @@ class H264Decoder final : public VideoDecoder {
  uint64_t session = 0;
  std::vector<uint8_t> configuration;
  bool hardware_disabled = false, hardware_used = false;
+ unsigned consecutive_hw_errors = 0;
  Timing measurements;
  using Clock = std::chrono::steady_clock;
  static void record(Clock::time_point start, uint64_t &count, double &total, double &maximum) {
@@ -30,8 +36,7 @@ class H264Decoder final : public VideoDecoder {
  static AVPixelFormat choose_format(AVCodecContext *ctx, const AVPixelFormat *formats) {
   auto *self = static_cast<H264Decoder *>(ctx->opaque);
   self->hardware_used = false;
-  if (!self->hardware_disabled && !std::getenv("CAMSURE_FORCE_SOFTWARE") &&
-      (ctx->width > 1920 || ctx->height > 1080)) {
+  if (!self->hardware_disabled && !force_software_env()) {
    for (const auto *p = formats; *p != AV_PIX_FMT_NONE; ++p) {
     if (*p == AV_PIX_FMT_D3D11) {
      if (!self->hardware_device && av_hwdevice_ctx_create(&self->hardware_device, AV_HWDEVICE_TYPE_D3D11VA, nullptr, nullptr, 0) < 0) {
@@ -76,39 +81,50 @@ class H264Decoder final : public VideoDecoder {
     std::unique_ptr<AVFrame, decltype(release)> cpu(av_frame_alloc(), release);
     if (!cpu) throw std::bad_alloc();
     const auto transfer_start = Clock::now();
-    check(av_hwframe_transfer_data(cpu.get(), frame.get(), 0));
+    const int xfer = av_hwframe_transfer_data(cpu.get(), frame.get(), 0);
+    if (xfer < 0) {
+     char error[AV_ERROR_MAX_STRING_SIZE]{};
+     av_strerror(xfer, error, sizeof(error));
+     throw HardwareDecodeError(error);
+    }
     record(transfer_start, measurements.transfer_count, measurements.transfer_total_ms, measurements.transfer_max_ms);
     check(av_frame_copy_props(cpu.get(), frame.get()));
     av_frame_unref(frame.get());
     av_frame_move_ref(frame.get(), cpu.get());
    }
    if (frame->flags & AV_FRAME_FLAG_CORRUPT || frame->decode_error_flags) throw std::runtime_error("Corrupt decoded frame");
-   if ((frame->format != AV_PIX_FMT_YUV420P && frame->format != AV_PIX_FMT_NV12) || frame->width <= 0 || frame->height <= 0 || frame->width > 3840 || frame->height > 2160 || ((frame->width | frame->height) & 1))
-    throw std::runtime_error("Unsupported decoder pixel format/dimensions (8-bit I420 through 3840x2160 required)");
+   const bool nv12 = frame->format == AV_PIX_FMT_NV12;
+   if ((!nv12 && frame->format != AV_PIX_FMT_YUV420P) || frame->width <= 0 || frame->height <= 0 || frame->width > 3840 || frame->height > 2160 || ((frame->width | frame->height) & 1))
+    throw std::runtime_error("Unsupported decoder pixel format/dimensions (8-bit NV12/I420 through 3840x2160 required)");
    if (frame->pts == AV_NOPTS_VALUE) throw std::runtime_error("Decoder output has no source PTS");
-   const auto conversion_start = Clock::now();
-   DecodedVideoFrame decoded;
-   decoded.width = static_cast<uint32_t>(frame->width); decoded.height = static_cast<uint32_t>(frame->height); decoded.stride = decoded.width;
-   decoded.presentation_time_us = frame->pts; decoded.format = PixelFormat::I420;
-   decoded.full_range = frame->color_range == AVCOL_RANGE_JPEG;
-   decoded.bt601 = frame->colorspace == AVCOL_SPC_SMPTE170M || frame->colorspace == AVCOL_SPC_BT470BG;
-   decoded.pixels.resize(size_t(decoded.width) * decoded.height * 3 / 2);
-   size_t offset = 0;
-   for (unsigned plane = 0; plane < 3; ++plane) {
-    const uint32_t width = plane ? decoded.width / 2 : decoded.width;
-    const uint32_t height = plane ? decoded.height / 2 : decoded.height;
-    const bool interleaved = frame->format == AV_PIX_FMT_NV12 && plane > 0;
-    const unsigned source_plane = interleaved ? 1 : plane;
-    if (!frame->data[source_plane] || frame->linesize[source_plane] < static_cast<int>(interleaved ? width * 2 : width)) throw std::runtime_error("Invalid decoded plane stride");
-    for (uint32_t row = 0; row < height; ++row) {
-     auto *destination = decoded.pixels.data() + offset + size_t(row) * width;
-     const auto *source = frame->data[source_plane] + size_t(row) * size_t(frame->linesize[source_plane]);
-     if (interleaved) for (uint32_t col = 0; col < width; ++col) destination[col] = source[col * 2 + plane - 1];
-     else std::memcpy(destination, source, width);
-    }
-    offset += size_t(width) * height;
+   if (nv12) {
+    if (!frame->data[0] || !frame->data[1] || frame->linesize[0] < frame->width || frame->linesize[1] < frame->width)
+     throw std::runtime_error("Invalid decoded NV12 plane stride");
+   } else {
+    if (!frame->data[0] || !frame->data[1] || !frame->data[2] ||
+        frame->linesize[0] < frame->width || frame->linesize[1] < frame->width / 2 || frame->linesize[2] < frame->width / 2)
+     throw std::runtime_error("Invalid decoded I420 plane stride");
    }
+   const auto conversion_start = Clock::now();
+   std::shared_ptr<AVFrame> owned(av_frame_alloc(), release);
+   if (!owned) throw std::bad_alloc();
+   av_frame_move_ref(owned.get(), frame.get());
+   DecodedVideoFrame decoded;
+   decoded.width = static_cast<uint32_t>(owned->width);
+   decoded.height = static_cast<uint32_t>(owned->height);
+   decoded.presentation_time_us = owned->pts;
+   decoded.format = nv12 ? PixelFormat::NV12 : PixelFormat::I420;
+   decoded.full_range = owned->color_range == AVCOL_RANGE_JPEG;
+   decoded.bt601 = owned->colorspace == AVCOL_SPC_SMPTE170M || owned->colorspace == AVCOL_SPC_BT470BG;
+   decoded.data[0] = owned->data[0];
+   decoded.data[1] = owned->data[1];
+   decoded.data[2] = nv12 ? nullptr : owned->data[2];
+   decoded.linesize[0] = static_cast<uint32_t>(owned->linesize[0]);
+   decoded.linesize[1] = static_cast<uint32_t>(owned->linesize[1]);
+   decoded.linesize[2] = nv12 ? 0u : static_cast<uint32_t>(owned->linesize[2]);
+   decoded.owner = std::move(owned);
    record(conversion_start, measurements.conversion_count, measurements.conversion_total_ms, measurements.conversion_max_ms);
+   consecutive_hw_errors = 0;
    output(std::move(decoded));
    av_frame_unref(frame.get());
   }
@@ -121,7 +137,17 @@ public:
  void reset() override { avcodec_free_context(&context); configuration.clear(); }
  void submit(const EncodedVideoAccessUnit &unit, const Output &output) override {
   try { submit_impl(unit, output); }
-  catch (...) { if (hardware_used) { hardware_disabled = true; hardware_used = false; reset(); av_buffer_unref(&hardware_device); } throw; }
+  catch (const HardwareDecodeError &) {
+   if (hardware_used) { hardware_disabled = true; hardware_used = false; reset(); av_buffer_unref(&hardware_device); }
+   throw;
+  }
+  catch (...) {
+   if (hardware_used) {
+    reset();
+    if (++consecutive_hw_errors >= 3) { hardware_disabled = true; hardware_used = false; av_buffer_unref(&hardware_device); }
+   }
+   throw;
+  }
  }
  void submit_impl(const EncodedVideoAccessUnit &unit, const Output &output) {
   if (unit.codec != VideoCodec::H264 || unit.presentation_time_us < 0 || unit.annex_b.empty() || unit.annex_b.size() > 2 * 1024 * 1024 || unit.codec_configuration.size() > 65536)

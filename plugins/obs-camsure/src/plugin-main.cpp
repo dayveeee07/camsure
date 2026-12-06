@@ -11,6 +11,7 @@
 #include "receiver-process.hpp"
 #include "audio-session.hpp"
 #include "zoom-control.hpp"
+#include "camera-dock.hpp"
 #include <filesystem>
 #include <util/bmem.h>
 #include <util/platform.h>
@@ -39,8 +40,11 @@ struct Source {
     std::shared_ptr<camsure::StreamClock> clock;
     bool audio_enabled = false;
     std::string pipe_name;
+    int latency_profile_id = 1;
     bool live = false;
     bool managed = false, start_requested = false, had_video = false;
+    unsigned receiver_retries = 0;
+    uint64_t receiver_retry_at = 0, last_live_at = 0;
     camsure::ReceiverConfig connection;
     std::unique_ptr<camsure::ReceiverProcess> receiver;
     uint64_t properties_updated = 0;
@@ -63,8 +67,12 @@ void defaults(obs_data_t *data)
     obs_data_set_default_bool(data, "live_video", false);
     obs_data_set_default_bool(data, "audio_enabled", false);
     obs_data_set_default_string(data, "au_pipe", "camsure-camera-1");
+    // Preserve implicit external/diagnostic settings from older scene files.
+    // create() promotes a pristine new source to managed wireless explicitly.
     obs_data_set_default_bool(data, "managed_receiver", false);
+    obs_data_set_default_bool(data, "wireless_auto", true);
     obs_data_set_default_string(data, "connection_mode", "lan");
+    obs_data_set_default_string(data, "latency_profile", "balanced");
     obs_data_set_default_int(data, "media_port", 5004);
     obs_data_set_default_double(data, "zoom_ratio", 1.0);
 }
@@ -73,6 +81,13 @@ void update(void *data, obs_data_t *settings) noexcept
 {
 	auto &s = *static_cast<Source *>(data);
 	try {
+        const bool automatic = obs_data_get_bool(settings, "managed_receiver") &&
+            std::string(obs_data_get_string(settings, "connection_mode")) != "usb" && obs_data_get_bool(settings, "wireless_auto");
+        if (automatic) {
+            const auto pipe = std::string("camsure-auto-") + obs_source_get_uuid(s.obs);
+            obs_data_set_string(settings, "au_pipe", pipe.c_str());
+            obs_data_set_bool(settings, "live_video", true);
+        }
 		camsure::Settings value;
 		// Bound diagnostic work even if a hand-edited scene contains a huge name.
 		const char *name = obs_data_get_string(settings, "friendly_name");
@@ -89,30 +104,51 @@ void update(void *data, obs_data_t *settings) noexcept
 		std::lock_guard<std::mutex> lock(s.mutex);
         const bool managed = obs_data_get_bool(settings, "managed_receiver");
         const bool management_changed = s.managed != managed;
+        const bool enable_automatic = automatic && (!s.managed || !s.connection.automatic_wireless);
+        if (!automatic) s.receiver_retry_at = 0;
         if (s.receiver && !s.receiver->finished() && (managed != s.managed || !obs_data_get_bool(settings, "live_video"))) s.receiver->request_stop();
         s.managed = managed;
         const bool running = s.receiver && !s.receiver->finished();
         const bool live = running ? true : obs_data_get_bool(settings, "live_video");
-        const bool audio_enabled = running ? s.audio_enabled : obs_data_get_bool(settings, "audio_enabled");
+        const bool audio_enabled = obs_data_get_bool(settings, "audio_enabled");
         const std::string pipe = obs_data_get_string(settings, "au_pipe");
-        if (!running && (s.live != live || s.pipe_name != pipe || management_changed || s.audio_enabled != audio_enabled)) {
-            s.zoom.reset(); s.audio.reset(); s.video.reset(); s.live = live; s.pipe_name = pipe; s.audio_enabled = audio_enabled;
-            s.clock = audio_enabled ? std::make_shared<camsure::StreamClock>() : nullptr;
+        if (!running && (s.live != live || s.pipe_name != pipe || management_changed)) {
+            s.zoom.reset(); s.audio.reset(); s.video.reset(); s.live = live; s.pipe_name = pipe;
+            s.zoom_edit_until = 0;
+            s.clock = std::make_shared<camsure::StreamClock>();
             obs_source_output_video(s.obs, nullptr);
             if (live && !managed) {
                 s.video = std::make_unique<camsure::VideoSession>(s.obs, pipe, s.clock);
                 s.zoom = std::make_unique<camsure::ZoomControl>(pipe);
-                if (audio_enabled) s.audio = std::make_unique<camsure::AudioSession>(s.obs, pipe, s.clock);
             }
             s.dirty = true;
         }
+        // Audio changes never recreate video, its clock, zoom or the receiver.
+        s.audio_enabled = audio_enabled;
+        if (s.video && audio_enabled && !s.audio)
+            s.audio = std::make_unique<camsure::AudioSession>(s.obs, s.pipe_name, s.clock, s.latency_profile_id);
+        if (s.audio) s.audio->set_enabled(audio_enabled);
         if (!running) {
+            s.connection.automatic_wireless = automatic;
             s.connection.usb = std::string(obs_data_get_string(settings, "connection_mode")) == "usb";
+            const std::string lp = obs_data_get_string(settings, "latency_profile");
+            s.connection.latency_profile = (lp == "ultra-low" || lp == "stable") ? lp : std::string("balanced");
+            s.latency_profile_id = lp == "ultra-low" ? 0 : lp == "stable" ? 2 : 1;
             s.connection.adapter_key = obs_data_get_string(settings, "pc_adapter");
             obs_data_set_default_bool(settings, "usb_manual", *obs_data_get_string(settings, "phone_ipv4") != 0);
             s.connection.peer = obs_data_get_bool(settings, "usb_manual") ? obs_data_get_string(settings, "phone_ipv4") : "";
             s.connection.port = int(obs_data_get_int(settings, "media_port"));
             s.connection.pipe = pipe;
+            s.connection.slot_id = obs_source_get_uuid(s.obs);
+            s.connection.slot_id.erase(std::remove(s.connection.slot_id.begin(), s.connection.slot_id.end(), '-'), s.connection.slot_id.end());
+            s.connection.slot_name = obs_source_get_name(s.obs);
+            // Bound UTF-8 at a codepoint boundary; pass it hex-encoded to the child.
+            if (s.connection.slot_name.size() > 192) {
+                size_t end = 192;
+                while (end && (static_cast<unsigned char>(s.connection.slot_name[end]) & 0xc0) == 0x80) --end;
+                s.connection.slot_name.resize(end);
+            }
+            if (enable_automatic) { s.receiver_retries = 0; s.start_requested = true; }
         }
 		if (!(s.settings == value)) {
 			s.settings = std::move(value);
@@ -130,6 +166,11 @@ void *create(obs_data_t *settings, obs_source_t *obs) noexcept
 	try {
 		auto s = std::make_unique<Source>();
         s->obs = obs; obs_source_set_async_unbuffered(obs, true);
+        bool pristine = true;
+        for (const char *key : {"managed_receiver", "live_video", "au_pipe", "friendly_name", "connection_mode",
+                "pc_adapter", "media_port", "resolution", "fps", "pattern", "audio_enabled", "wireless_auto"})
+            pristine = pristine && !obs_data_has_user_value(settings, key);
+        if (pristine) obs_data_set_bool(settings, "managed_receiver", true);
 		update(s.get(), settings);
 		blog(LOG_INFO, "[CamSure] Source created [instance=%llu]", (unsigned long long)s->id);
 		return s.release();
@@ -147,13 +188,21 @@ void tick_content(void *data, float seconds) noexcept
  auto &s = *static_cast<Source *>(data);
  try {
   std::lock_guard<std::mutex> lock(s.mutex);
+  const auto now = os_gettime_ns();
+  if (s.managed && s.connection.automatic_wireless && s.receiver && s.receiver->finished() &&
+      !s.receiver->stop_requested() && s.connection_failure.empty() && s.receiver_retries < 3) {
+   if (!s.receiver_retry_at) s.receiver_retry_at = now + 1'000'000'000ULL;
+   if (now >= s.receiver_retry_at) { ++s.receiver_retries; s.start_requested = true; }
+  }
   if (s.start_requested) {
    s.start_requested = false;
+   s.receiver_retry_at = 0;
    s.zoom.reset(); s.receiver.reset(); s.audio.reset(); s.video.reset(); s.had_video = false; s.connection_failure.clear();
-   s.clock = s.audio_enabled ? std::make_shared<camsure::StreamClock>() : nullptr;
+   s.zoom_edit_until = 0;
+   s.clock = std::make_shared<camsure::StreamClock>();
    obs_source_output_video(s.obs, nullptr);
    s.video = std::make_unique<camsure::VideoSession>(s.obs, s.connection.pipe, s.clock);
-   if (s.audio_enabled) s.audio = std::make_unique<camsure::AudioSession>(s.obs, s.connection.pipe, s.clock);
+   if (s.audio_enabled) s.audio = std::make_unique<camsure::AudioSession>(s.obs, s.connection.pipe, s.clock, s.latency_profile_id);
    char *path = obs_module_file("receiver/CamSure.RtpReceiver.exe");
    std::string executable = path ? path : ""; bfree(path);
    s.receiver = std::make_unique<camsure::ReceiverProcess>(executable, s.connection);
@@ -166,8 +215,19 @@ void tick_content(void *data, float seconds) noexcept
   }
   if (s.receiver && s.video && (s.receiver->stopping() || s.receiver->finished())) {
    s.zoom.reset(); s.audio.reset(); s.video.reset(); obs_source_output_video(s.obs, nullptr);
+   s.zoom_edit_until = 0;
   }
-  if (s.live) { if (s.video) s.video->present(); return; }
+  if (s.live) {
+   const auto epoch = s.video ? s.video->present() : 0;
+   if (s.zoom) {
+    s.zoom->set_tally(camsure::obs_camera_tally(s.obs));
+   }
+   if (epoch) {
+    s.had_video = true; s.last_live_at = now; s.receiver_retries = 0;
+    if (s.receiver && s.connection.automatic_wireless) s.receiver->note_video(epoch);
+   }
+   return;
+  }
   s.elapsed = std::fmod(s.elapsed + double(seconds), 10.0);
   if (s.dirty) {
    const auto image = camsure::make_image(s.settings, s.id);
@@ -198,6 +258,12 @@ void tick_content(void *data, float seconds) noexcept
  } catch (...) { blog(LOG_ERROR, "[CamSure] Source output failed"); }
 }
 std::string receiver_status(Source &s);
+std::string microphone_status(const Source &s) {
+ if (!s.audio_enabled) return "Microphone reception off";
+ if (!s.audio) return "Waiting for camera video";
+ const auto last_video = s.video ? s.video->last_frame_time() : 0;
+ return s.audio->status(last_video && os_gettime_ns() - last_video < 2'000'000'000ULL);
+}
 void tick(void *data, float seconds) noexcept {
  tick_content(data, seconds);
  auto &s = *static_cast<Source *>(data);
@@ -205,19 +271,22 @@ void tick(void *data, float seconds) noexcept {
  if (now - s.properties_updated > 1'000'000'000ULL) {
   s.properties_updated = now;
   bool changed = false;
-  { std::lock_guard<std::mutex> lock(s.mutex); const auto status = receiver_status(s) + (s.audio ? s.audio->status() : "") + (s.zoom ? s.zoom->state().describe() : ""); changed = status != s.last_status; s.last_status = status; }
+  { std::lock_guard<std::mutex> lock(s.mutex); const auto status = receiver_status(s) + microphone_status(s) + (s.zoom ? s.zoom->state().describe() : ""); changed = status != s.last_status; s.last_status = status; }
   if (changed) obs_source_update_properties(s.obs);
  }
 }
 std::string receiver_status(Source &s) {
  if (!s.connection_failure.empty()) return s.connection_failure;
+ if (s.receiver_retry_at) return "Reconnecting — restarting the receiver";
  if (!s.receiver) return "Stopped. Choose your connection, then Start receiver.";
  if (s.receiver->stopping()) return "Stopping receiver...";
  if (s.video && s.video->has_failed()) return "Connection failure: video session stopped. Check Diagnostics and restart.";
  if (s.receiver->listening() && s.video) {
   const auto last = s.video->last_frame_time();
   if (last && os_gettime_ns() - last < 2'000'000'000ULL) { s.had_video = true; return "Streaming — camera video received by OBS"; }
-  if (s.had_video) return "Disconnected / no recent video. Check the phone and link; restart if needed.";
+  if (s.had_video && s.connection.automatic_wireless && os_gettime_ns() - s.last_live_at < 20'000'000'000ULL)
+   return "Reconnecting — waiting for fresh camera video";
+  if (s.had_video && !s.connection.automatic_wireless) return "Disconnected / no recent video. Check the phone and link; restart if needed.";
  }
  return s.receiver->status();
 }
@@ -225,15 +294,16 @@ bool refresh_properties(obs_properties_t *, obs_property_t *, void *data) {
  if (data) obs_source_update_properties(static_cast<Source *>(data)->obs);
  return false;
 }
-bool change_zoom(void *data, obs_properties_t *, obs_property_t *, obs_data_t *settings) {
- if (!data) return false;
- auto &s = *static_cast<Source *>(data);
+bool request_zoom(Source &s, double value, const camsure::ZoomState *expected = nullptr) {
  std::lock_guard<std::mutex> lock(s.mutex);
- const double value = obs_data_get_double(settings, "zoom_ratio");
- if (std::abs(value - s.zoom_last_ui) < 0.005) return false;
+ if (!expected && std::abs(value - s.zoom_last_ui) < 0.005) return false;
+ if (!s.zoom || !s.zoom->set_zoom(float(value), expected)) return false;
  s.zoom_last_ui = value;
- if (s.zoom && s.zoom->set_zoom(float(value)))
-  s.zoom_edit_until = os_gettime_ns() + 1'000'000'000ULL;
+ s.zoom_edit_until = os_gettime_ns() + 1'000'000'000ULL;
+ return true;
+}
+bool change_zoom(void *data, obs_properties_t *, obs_property_t *, obs_data_t *settings) {
+ if (data) request_zoom(*static_cast<Source *>(data), obs_data_get_double(settings, "zoom_ratio"));
  return false;
 }
 bool reset_zoom(obs_properties_t *, obs_property_t *, void *data) {
@@ -262,40 +332,49 @@ bool start_receiver(obs_properties_t *, obs_property_t *, void *data) {
  obs_data_set_bool(settings, "live_video", true);
  obs_source_update(s.obs, settings); obs_data_release(settings);
  std::lock_guard<std::mutex> lock(s.mutex);
- if (s.managed && (!s.receiver || s.receiver->finished())) s.start_requested = true;
+ if (s.managed && (!s.receiver || s.receiver->finished())) { s.receiver_retries = 0; s.start_requested = true; }
  return true;
 }
 bool stop_receiver(obs_properties_t *, obs_property_t *, void *data) {
  auto &s = *static_cast<Source *>(data);
  std::lock_guard<std::mutex> lock(s.mutex);
  s.start_requested = false;
+ s.receiver_retry_at = 0;
  if (s.receiver) s.receiver->request_stop();
  return true;
 }
 bool connection_visibility(void *, obs_properties_t *props, obs_property_t *, obs_data_t *settings) {
  const bool managed = obs_data_get_bool(settings, "managed_receiver"), usb = std::string(obs_data_get_string(settings, "connection_mode")) == "usb";
- for (const char *name : {"connection_mode", "pc_adapter", "media_port", "refresh_adapters", "receiver_status", "start_receiver", "stop_receiver", "connection_help"})
+ for (const char *name : {"connection_mode", "wireless_auto", "pc_adapter", "media_port", "refresh_adapters", "receiver_status", "start_receiver", "stop_receiver", "connection_help"})
   obs_property_set_visible(obs_properties_get(props, name), managed);
  obs_property_set_visible(obs_properties_get(props, "usb_manual"), managed && usb);
  obs_property_set_visible(obs_properties_get(props, "phone_ipv4"), managed && usb && obs_data_get_bool(settings, "usb_manual"));
- obs_property_set_visible(obs_properties_get(props, "media_port"), managed && (!usb || obs_data_get_bool(settings, "usb_manual")));
+ const bool manual_lan = !obs_data_get_bool(settings, "wireless_auto");
+ obs_property_set_visible(obs_properties_get(props, "wireless_auto"), managed && !usb);
+ obs_property_set_visible(obs_properties_get(props, "latency_profile"), managed && !usb);
+ obs_property_set_visible(obs_properties_get(props, "pc_adapter"), managed && (usb || manual_lan));
+ obs_property_set_visible(obs_properties_get(props, "refresh_adapters"), managed && (usb || manual_lan));
+ obs_property_set_visible(obs_properties_get(props, "media_port"), managed && (usb ? obs_data_get_bool(settings, "usb_manual") : manual_lan));
  obs_property_set_description(obs_properties_get(props, "connection_help"), usb ?
   "Enable USB tethering on the phone. Choose its tethering adapter, then Start receiver. In Android USB Settings, tap Find PC and Start. Advanced is available if automatic setup fails." :
-  "Keep phone and PC on the same LAN. Start receiver, then find this PC in Android Settings. Manual fallback: use the selected PC IPv4. Allow the receiver through the applicable Windows firewall profile.");
+  "Keep phone and PC on the same local network. Select this camera slot on the phone and press Start. Wireless setup is automatic; disable Automatic wireless only for Advanced adapter/port setup. Allow the packaged receiver through the Windows firewall.");
  return true;
 }
 obs_properties_t *properties(void *data)
 {
 	auto *props = obs_properties_create();
     obs_properties_add_bool(props, "live_video", "Real camera video");
-    obs_properties_add_bool(props, "audio_enabled", "Receive this camera's microphone (enable on Android too)");
+    obs_properties_add_bool(props, "audio_enabled", "Receive phone microphone");
     std::string audio_status = "Microphone reception off";
     if (data) {
         auto &s = *static_cast<Source *>(data); std::lock_guard<std::mutex> lock(s.mutex);
-        if (s.audio) audio_status = s.audio->status();
-        else if (s.audio_enabled) audio_status = "Microphone reception enabled; start this source";
+        audio_status = microphone_status(s);
     }
     obs_properties_add_text(props, "audio_status", audio_status.c_str(), OBS_TEXT_INFO);
+#ifdef CAMSURE_CAMERA_DOCK
+    obs_properties_add_text(props, "crew_cues_help",
+        "Send and receive camera cues from Tools → CamSure Camera Cues.", OBS_TEXT_INFO);
+#endif
     camsure::ZoomState zoom_state;
     bool sync_zoom = false;
     if (data) {
@@ -319,9 +398,14 @@ obs_properties_t *properties(void *data)
         obs_data_release(settings);
     }
     auto *managed = obs_properties_add_bool(props, "managed_receiver", "Manage receiver in OBS (no PowerShell)");
+    auto *wireless_auto = obs_properties_add_bool(props, "wireless_auto", "Automatic wireless (Advanced: disable for manual setup)");
     auto *mode = obs_properties_add_list(props, "connection_mode", "Connection", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
     obs_property_list_add_string(mode, "Wireless / local network", "lan");
     obs_property_list_add_string(mode, "USB Network", "usb");
+    auto *latency_list = obs_properties_add_list(props, "latency_profile", "Wireless stability / latency", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+    obs_property_list_add_string(latency_list, "Balanced (Default · ~22ms reorder)", "balanced");
+    obs_property_list_add_string(latency_list, "Ultra-low latency (~8ms reorder)", "ultra-low");
+    obs_property_list_add_string(latency_list, "High stability (crowded Wi-Fi · ~45ms)", "stable");
     bool usb_connection = false;
     if (data) { auto &s = *static_cast<Source *>(data); std::lock_guard<std::mutex> lock(s.mutex); usb_connection = s.connection.usb; }
     auto *adapters = obs_properties_add_list(props, "pc_adapter", "PC connection adapter", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
@@ -341,15 +425,17 @@ obs_properties_t *properties(void *data)
     bool running = false;
     if (data) {
      auto &s = *static_cast<Source *>(data); std::lock_guard<std::mutex> lock(s.mutex);
-     status = receiver_status(s); running = s.start_requested || (s.receiver && !s.receiver->finished());
+     status = receiver_status(s); running = s.start_requested || s.receiver_retry_at || (s.receiver && !s.receiver->finished());
     }
     obs_properties_add_text(props, "receiver_status", status.c_str(), OBS_TEXT_INFO);
     auto *start = obs_properties_add_button2(props, "start_receiver", "Start receiver", start_receiver, data);
     auto *stop = obs_properties_add_button2(props, "stop_receiver", "Stop receiver", stop_receiver, data);
     obs_property_set_enabled(start, !running && data); obs_property_set_enabled(stop, running && data);
-    for (const char *name : {"managed_receiver", "live_video", "audio_enabled", "connection_mode", "pc_adapter", "media_port", "phone_ipv4", "usb_manual"})
+    obs_property_set_enabled(obs_properties_get(props, "audio_enabled"), data != nullptr);
+    for (const char *name : {"managed_receiver", "wireless_auto", "latency_profile", "live_video", "connection_mode", "pc_adapter", "media_port", "phone_ipv4", "usb_manual"})
      obs_property_set_enabled(obs_properties_get(props, name), !running);
     obs_property_set_modified_callback2(managed, connection_visibility, data);
+    obs_property_set_modified_callback2(wireless_auto, connection_visibility, data);
     obs_property_set_modified_callback2(mode, connection_visibility, data);
     obs_property_set_modified_callback2(usb_manual, connection_visibility, data);
     auto *diagnostics = obs_properties_create();
@@ -377,10 +463,80 @@ obs_properties_t *properties(void *data)
 }
 } // namespace
 
+#ifdef CAMSURE_CAMERA_DOCK
+namespace camsure {
+CameraDockStatus camera_dock_status(obs_source_t *source)
+{
+	auto *s = static_cast<Source *>(obs_obj_get_data(source));
+	if (!s)
+		return {};
+
+	std::lock_guard<std::mutex> lock(s->mutex);
+	CameraDockStatus status;
+	if (s->managed) {
+		status.connection = s->start_requested ? "Starting receiver…" : receiver_status(*s);
+	} else if (!s->live) {
+		status.connection = "Test pattern";
+	} else if (!s->video || s->video->has_failed()) {
+		status.connection = "External video unavailable";
+	} else {
+		const auto last = s->video->last_frame_time();
+		status.connection = last && os_gettime_ns() - last < 2'000'000'000ULL ?
+			"Streaming — external video received by OBS" : "Waiting for external video";
+	}
+	status.microphone = microphone_status(*s);
+	status.tally = obs_camera_tally(source);
+	if (s->zoom) {
+		status.zoom = s->zoom->state();
+		status.telemetry = s->zoom->telemetry();
+		status.capabilities = s->zoom->capabilities();
+		status.controls = s->zoom->controls();
+		status.crew = s->zoom->crew_status(status.zoom);
+		status.zoom_value = os_gettime_ns() < s->zoom_edit_until ? s->zoom_last_ui : status.zoom.requested;
+	}
+	return status;
+}
+
+bool camera_dock_zoom(obs_source_t *source, double value, const ZoomState &expected)
+{
+	auto *s = static_cast<Source *>(obs_obj_get_data(source));
+	return s && request_zoom(*s, value, &expected);
+}
+
+bool camera_dock_identify(obs_source_t *source)
+{
+	auto *s = static_cast<Source *>(obs_obj_get_data(source));
+	if (!s) return false;
+	std::lock_guard<std::mutex> lock(s->mutex);
+	if (!s->zoom) return false;
+	const char *name = obs_source_get_name(source);
+	s->zoom->trigger_identify(name ? name : "CamSure");
+	return true;
+}
+
+bool camera_dock_command(obs_source_t *source, const std::string &cmd, const std::string &value,
+	uint32_t expected_ssrc, uint64_t expected_nonce)
+{
+	auto *s = static_cast<Source *>(obs_obj_get_data(source));
+	if (!s) return false;
+	std::lock_guard<std::mutex> lock(s->mutex);
+	return s->zoom && s->zoom->send_command(cmd, value, expected_ssrc, expected_nonce);
+}
+
+uint32_t camera_dock_cue(obs_source_t *source, CueMode mode, const std::string &text, const ZoomState &expected)
+{
+	auto *s = static_cast<Source *>(obs_obj_get_data(source));
+	if (!s) return 0;
+	std::lock_guard<std::mutex> lock(s->mutex);
+	return s->zoom ? s->zoom->set_cue(mode, text, expected) : 0;
+}
+}
+#endif
+
 bool obs_module_load(void)
 {
 	obs_source_info info = {};
-	info.id = "camsure_camera"; // Persisted OBS source type, not a future wire-protocol identifier.
+	info.id = camsure::camera_source_id;
 	info.type = OBS_SOURCE_TYPE_INPUT;
 	info.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_AUDIO;
 	info.get_name = [](void *) {
@@ -397,10 +553,16 @@ bool obs_module_load(void)
 
 	info.icon_type = OBS_ICON_TYPE_CAMERA;
 	obs_register_source(&info);
-	blog(LOG_INFO, "[CamSure] Plugin loaded (0.1.0)");
+#ifdef CAMSURE_CAMERA_DOCK
+	camsure::register_camera_dock();
+#endif
+	blog(LOG_INFO, "[CamSure] Plugin loaded (1.0.0)");
 	return true;
 }
 void obs_module_unload(void)
 {
+#ifdef CAMSURE_CAMERA_DOCK
+	camsure::unregister_camera_dock();
+#endif
 	blog(LOG_INFO, "[CamSure] Plugin unloaded");
 }

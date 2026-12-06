@@ -1,0 +1,30 @@
+CamSure for OBS Studio (Windows x64)
+
+Install OBS Studio 64-bit first. CamSure has been tested with OBS 32.2.2.
+Close OBS before installing, updating or uninstalling CamSure.
+
+Setup installs the complete plugin and a private .NET receiver runtime.
+You do not need to install .NET separately, copy folders or run commands.
+Internet is not needed to install this package or operate the camera.
+
+After setup:
+1. Open OBS and add Sources > + > CamSure Camera. Name it Cam A.
+2. Connect the phone and PC to the same local network.
+3. In the matching CamSure Android app, choose the PC / Cam A camera slot
+   in Settings > Connection, return to the camera and press Start.
+
+If Windows Firewall asks, allow the CamSure receiver on your private local
+network. Setup does not modify firewall rules. Managed networks may require
+help from your administrator.
+
+Existing sources keep their saved settings. For an old external-receiver
+source, enable Manage receiver in OBS and Automatic wireless, or create a
+new CamSure Camera source.
+
+To update, close OBS and run the newer setup. To uninstall, close OBS and
+use Windows Settings > Apps > Installed apps > CamSure OBS Plugin.
+OBS scenes, profiles, and other plugins are preserved.
+
+This is an unsigned development package. Real camera operation on each new
+PC still needs testing. Public release signing and exact corresponding-source
+distribution remain separate release work; see data/licenses/README.md.

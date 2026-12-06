@@ -1,7 +1,7 @@
 <resources>
-    <color name="settings_background">#F5F6F7</color>
+    <color name="settings_background">#F3F5F8</color>
     <color name="settings_surface">#FFFFFF</color>
-    <color name="settings_text">#182022</color>
-    <color name="settings_secondary">#536164</color>
-    <color name="settings_accent">#1F6B67</color>
+    <color name="settings_text">#11161D</color>
+    <color name="settings_secondary">#5A6676</color>
+    <color name="settings_accent">#C88A04</color>
 </resources>

@@ -17,15 +17,17 @@ internal sealed class DnsSdReceiverAdvertisement : IDisposable
     private readonly string _hostFqdn;
     private readonly int _mediaPort;
     private readonly IPAddress? _boundAddress;
+    private readonly string? _slotId, _slotName;
     private readonly Thread _worker;
     private List<IPAddress> _interfaceAddresses;
     private volatile bool _stopping;
 
-    private DnsSdReceiverAdvertisement(Socket socket, int mediaPort, List<IPAddress> addresses, IPAddress? boundAddress)
+    private DnsSdReceiverAdvertisement(Socket socket, int mediaPort, List<IPAddress> addresses, IPAddress? boundAddress, string? slotId, string? slotName)
     {
         _socket = socket;
         _mediaPort = mediaPort;
         _boundAddress = boundAddress;
+        _slotId = slotId; _slotName = slotName;
         _interfaceAddresses = addresses;
         var machineName = SanitizeHostLabel(Environment.MachineName);
         _instanceName = "CamSure Receiver " + Environment.MachineName;
@@ -36,6 +38,14 @@ internal sealed class DnsSdReceiverAdvertisement : IDisposable
             _instanceFqdn = _instanceName + "." + ServiceType;
             _hostFqdn = SanitizeHostLabel(machineName + "-camsure-" + mediaPort) + ".local.";
         }
+        if (slotId is not null) {
+            var pc = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(Environment.MachineName)))[..8].ToLowerInvariant();
+            // A new receiver port must be discoverable even when a crashed
+            // receiver's DNS-SD records are still cached. TXT retains the role ID.
+            _instanceName = "CamSure-" + slotId + "-" + pc + "-" + mediaPort;
+            _instanceFqdn = _instanceName + "." + ServiceType;
+            _hostFqdn = _instanceName.ToLowerInvariant() + ".local.";
+        }
         _worker = new Thread(WorkerLoop)
         {
             IsBackground = true,
@@ -44,11 +54,11 @@ internal sealed class DnsSdReceiverAdvertisement : IDisposable
         _worker.Start();
     }
 
-    public static DnsSdReceiverAdvertisement Start(int mediaPort, IPAddress? boundAddress = null)
+    public static DnsSdReceiverAdvertisement Start(int mediaPort, IPAddress? boundAddress = null, string? slotId = null, string? slotName = null)
     {
         var addresses = GetLocalIpv4Addresses();
         if (boundAddress is not null) addresses = addresses.Where(a => a.Equals(boundAddress)).ToList();
-        if (addresses.Count == 0)
+        if (addresses.Count == 0 && slotId is null)
             throw new InvalidOperationException("No active local IPv4 interface is available for DNS-SD advertisement.");
 
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp)
@@ -78,13 +88,13 @@ internal sealed class DnsSdReceiverAdvertisement : IDisposable
             }
         }
 
-        if (joined.Count == 0)
+        if (joined.Count == 0 && slotId is null)
         {
             socket.Dispose();
             throw new InvalidOperationException("Could not join the mDNS multicast group on an active IPv4 interface.");
         }
 
-        return new DnsSdReceiverAdvertisement(socket, mediaPort, joined, boundAddress);
+        return new DnsSdReceiverAdvertisement(socket, mediaPort, joined, boundAddress, slotId, slotName);
     }
 
     public string InstanceName => _instanceName;
@@ -218,6 +228,10 @@ internal sealed class DnsSdReceiverAdvertisement : IDisposable
     {
         SetOutgoingInterface(address);
         var records = BuildRecords(address, ttl);
+        // Every packet carries the complete address set. Cache-flush A records
+        // from separate Ethernet/Wi-Fi announcements must not erase one another.
+        records.AddRange(_interfaceAddresses.Where(a => !a.Equals(address)).Select(a =>
+            new ResourceRecord(_hostFqdn, RecordTypeA, RecordClassIn | RecordCacheFlush, ttl, a.GetAddressBytes())));
         var packet = BuildMessage(0, 0x8400, records, Array.Empty<ResourceRecord>());
         _socket.SendTo(packet, new IPEndPoint(MulticastAddress, MdnsPort));
     }
@@ -292,7 +306,14 @@ internal sealed class DnsSdReceiverAdvertisement : IDisposable
         WriteUInt16(srvData, 0); // weight
         WriteUInt16(srvData, _mediaPort);
         srvData.AddRange(EncodeName(_hostFqdn));
-        var txtData = EncodeTxt("version=1", "protocol=rtp-h264", "transport=udp");
+        var txtValues = new List<string> { "version=1", "protocol=rtp-h264", "transport=udp", "audio=opus,pcm" };
+        if (_slotId is not null) {
+            txtValues.AddRange(["slot=1", "id=" + _slotId, "name=" + _slotName, "pc=" + Environment.MachineName]);
+            // Legacy Android NSD resolves only one host address. Supply the same
+            // bounded candidate set as TXT so it can probe the reachable link too.
+            for (var i = 0; i < Math.Min(16, _interfaceAddresses.Count); i++) txtValues.Add($"ip{i}={_interfaceAddresses[i]}");
+        }
+        var txtData = EncodeTxt(txtValues.ToArray());
         return new List<ResourceRecord>
         {
             new(ServiceType, RecordTypePtr, RecordClassIn, ttl, ptrData),
@@ -432,7 +453,7 @@ internal sealed class DnsSdReceiverAdvertisement : IDisposable
         foreach (var network in NetworkInterface.GetAllNetworkInterfaces())
         {
             if (network.OperationalStatus != OperationalStatus.Up ||
-                network.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
+                network.NetworkInterfaceType is not (NetworkInterfaceType.Ethernet or NetworkInterfaceType.Wireless80211))
                 continue;
             try
             {
@@ -451,8 +472,7 @@ internal sealed class DnsSdReceiverAdvertisement : IDisposable
             }
             catch (NetworkInformationException) { }
         }
-        var defaultRouteAddresses = candidates.Where(candidate => candidate.HasGateway).Select(candidate => candidate.Address).ToList();
-        return defaultRouteAddresses.Count > 0 ? defaultRouteAddresses : candidates.Select(candidate => candidate.Address).ToList();
+        return candidates.Select(candidate => candidate.Address).Take(16).ToList();
     }
 
     private static string SanitizeHostLabel(string value)

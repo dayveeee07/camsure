@@ -1,5 +1,242 @@
 # DECISIONS.md
 
+## D-046 — Wireless connection resilience, adaptive bitrate, latency profiles, and Opus + FEC audio (Slice 1) (2026-12-06)
+
+- **Context:** While `D-045` hardened `CSAP` PCM audio resilience, wireless video still sent unpaced IDR/slice bursts over UDP without selective retransmission (`CSKF` forced expensive IDR drops on single reordered/lost packets), encoder bitrate remained static on congested Wi-Fi, uncompressed `96 kB/s` `CSAP` PCM lacked in-packet redundancy, and operators had no latency/stability trade-off preset.
+- **Decision:** Introduce Slice 1 wireless video and audio improvements while keeping backward compatibility with legacy (`CSZ1` / `CSKF` / `CSAP` / USB) peers:
+  - **Video pacing, DSCP & larger socket buffers:** Enable Wi-Fi packet burst pacing (`UsbPacketPacer`: `12` packets for 720p/1080p, `24` for UHD), `512 KiB` (`1 MiB` UHD) `SO_SNDBUF`, and DSCP CS4 (`0x80` / WMM Video) on Android `RtpH264Sender`; raise LAN receiver `SO_RCVBUF` to `2 MiB` on Windows (`Program.cs`) and macOS (`macos-camera.cpp`).
+  - **Bounded RTP reorder & `CSNK` v1 selective NACK before `CSKF`:** Windows (`RtpReorderBuffer.cs` + `NackFeedback.cs`) and macOS (`RtpReorderBuffer` + `CSNK` in `wireless-video.*`) send an initial `CSNK` v1 24-byte LE greeting/telemetry datagram (loss permille + RFC 3550 jitter us) and request selective retransmission for gaps aged >= 2 ms before timing out to `CSKF` IDR fallback. Android `RtpH264Sender` maintains a 256-slot zero-allocation `RtpRetransmissionBuffer` (8 ms cooldown, 150 ms expiry) drained exclusively on `sendLoop` (between bursts and every 8 FU-A fragments) to avoid concurrent `DatagramSocket.send` races.
+  - **Live Adaptive Bitrate (`AdaptiveBitrateController`):** When `CSNK` feedback shows congestion (NACK bursts, packet loss, or high jitter), `CameraToEncoderExperiment` lowers target bitrate dynamically via `MediaCodec.PARAMETER_KEY_VIDEO_BITRATE` between active floor/ceiling bounds, stepping back up conservatively on sustained clean windows. Controlled via the persisted **Adaptive bitrate (Wi-Fi)** setting on Android (`MainActivity`).
+  - **Operator `latency_profile` selector:** Windows (`plugin-main.cpp`, `receiver-process.*`, `audio-session.*`, `LatencyProfile.cs`) and macOS (`macos-camera.cpp`, `wireless-video.*`, `wireless-audio.*`) expose **Wireless latency profile** (`ultra-low`: 8 ms video / 30 ms audio; `balanced`: 22 ms video / 60 ms audio [default]; `stable`: 45 ms video / 100 ms audio).
+  - **`CSAO` v1 48 kHz Opus + piggybacked `N-1` FEC with automatic `CSAP` fallback:** Receivers advertise `audio=opus,pcm` in `_camsure-rtp._udp` DNS-SD/Bonjour TXT records (`DnsSdReceiverAdvertisement.cs`, `macos-camera.cpp`). On API 29+ Wi-Fi streams with an `opus`-capable peer and Opus preference selected (`Auto (Opus + PCM fallback)` or `Opus`), Android `OpusAudioEncoder` (`MediaCodec` `audio/opus`, 48 kHz, 20 ms / 960 samples, mono 64 kbps or optional stereo 96 kbps) sends 40-byte LE `CSAO` v1 packets piggybacking the previous (`N-1`) unmuted frame, clearing redundancy immediately on mute. Windows (`PcmAudioPipe.cs` -> `OpusAudioDecoder` FFmpeg `AV_CODEC_ID_OPUS` + `PlanarAudioConverter`) and macOS (`WirelessAudio::push_opus` -> `AudioToolbox` `kAudioFormatOpus` + `take_planar`) recover dropped frames transparently from redundant payloads and output mono (`SPEAKERS_MONO`) or stereo (`SPEAKERS_STEREO` / `AUDIO_FORMAT_FLOAT_PLANAR`). USB, API <29, and legacy peers continue using `CSAP` v1 uncompressed PCM automatically.
+
+## D-045 — Wi-Fi & long-service audio resilience (`CSAP` v1 compatible) (2026-12-06)
+
+- **Context:** Live church services on 5 GHz Wi-Fi experienced intermittent audio dropouts from tight 30 ms reorder / 100 ms age/skew bounds, uncompressed single-shot UDP packets behind H.264 video bursts, transient Android `DatagramSocket.send` exceptions terminating `MicrophoneStream` permanently, un-reanchored phone-to-PC clock drift crossing 100 ms over multi-minute services, and macOS single-datagram-per-poll socket contention with synchronous VideoToolbox decoding.
+- **Decision:** Keep the `CSAP` v1 992-byte UDP wire format and `flags` (`0|1`) unchanged for full backward compatibility, and apply bounded per-transport resilience across all three endpoints:
+  - **Android (`MicrophoneStream.kt`, `AudioTransportResilience.kt`):** Separate Wi-Fi vs USB `AudioTransportPolicy`: Wi-Fi uses a 24-block bounded queue, 250 ms age limit, 64 KiB `SO_SNDBUF`, DSCP EF (`0xB8` / WMM Voice) traffic class, 10 ms staggered previous-packet redundancy (cleared immediately on mute/error so muted transitions never leak prior audio), and a 5-second consecutive `IOException` send-error budget; USB preserves 100 ms age, no redundancy, and immediate stop on link/send failure. Capture runs at `THREAD_PRIORITY_URGENT_AUDIO` with a 15,360-byte `AudioRecord` buffer, and send runs at `THREAD_PRIORITY_AUDIO`.
+  - **Windows Receiver (`PcmAudioPipe.cs`, `Program.cs`):** LAN/Wi-Fi uses 30-block capacity with newest-beats-oldest overflow eviction, a 60 ms reorder window, and a 250 ms max block age; `--transport usb` uses 15-block capacity, 30 ms reorder window, and 150 ms max block age.
+  - **Shared `AudioConverter` & Windows OBS (`audio-converter.hpp`, `stream-clock.hpp`, `audio-session.cpp`):** Replace hard jumps into `0.0f` silence on gaps >= 15 ms with a bounded 144-sample (3 ms at 48 kHz) linear fade-out (`AudioConverter::conceal_gap`) and fade-in (`AudioConverter::arm_fade_in`). Windows `AudioSession` applies a 250 ms age/gap ceiling and 300 ms skew ceiling, using `StreamClock::reanchor_drift()` after 5 consecutive out-of-window blocks to absorb slow phone-to-PC crystal drift across multi-hour services without wiping the stream or allowing video decoder resets to shift `anchor()`.
+  - **macOS OBS (`wireless-audio.*`, `macos-camera.cpp`):** Raise `SO_RCVBUF` to 1 MiB, drain up to 64 UDP datagrams per `poll()` wakeup before running synchronous VideoToolbox decoding (clearing queued frames on lease changes), expand `WirelessAudio` to 30-block capacity / 60 ms reorder / 250 ms age / 300 ms skew with `reanchor_clock()` preserving fresh queued blocks on drift >= 300 ms, and log audio duplicate/expiry/skew/concealment counters.
+
+## D-044 — Camera tally and two-way crew cues (2026-12-06)
+
+Use the same CamSure OBS dock on Windows and macOS to send a cue to a selected
+phone. Saved shot presets are local to the OBS computer. **Next shot** asks the
+camera operator to wait until off air when already on Program. **Move now**
+is explicit and expires after 15 seconds. **Stand by** and **Hold shot** are
+direct crew cues. A phone can reply to the current cue or send a preset update
+without a cue. Replies have no effect on OBS switching.
+
+Extend the existing CSC2 fields with camera capability, one current cue, cue
+receipt and the latest phone reply. Bind cues to the current phone connection
+and replies to the displayed cue ID. Reconnect starts without a pending cue.
+Use the OBS final mix for **On Air**, the selected Studio Mode preview for
+**Preview**, and **Off Air** when a valid tally says neither. Use **OBS Status
+Unknown** when the phone loses tally updates.
+
+## D-043 — Windows all-resolution D3D11VA hardware decode and zero-extra-copy native `NV12` submission (2026-12-01)
+- **Context:** Previously `H264Decoder` only attempted `D3D11VA` above `1920x1080`, forcing CPU decode for 720p/1080p church camera feeds and executing a per-frame CPU loop converting `NV12` planes into tight `I420` vectors before calling `obs_source_output_video` (which then copied planes again into OBS). At 4 cameras simultaneously, that extra CPU decode + planar conversion wastes CPU headroom.
+- **Decision:**
+  - Enable `D3D11VA` (`AV_PIX_FMT_D3D11`) across all even-sized H.264 resolutions through `3840x2160` (720p, 1080p, 4K) unless `CAMSURE_FORCE_SOFTWARE` is set to a non-empty value other than `"0"` (`D-021`/`1080p` software escape hatch preserved).
+  - Replace the tight `I420` `std::vector<uint8_t>` copy loop in `DecodedVideoFrame` with native `PixelFormat::NV12` / `PixelFormat::I420` plane pointers (`data[3]`, `linesize[3]`) backed by an opaque ref-counted `std::shared_ptr<const void>` owner wrapping the `av_hwframe_transfer_data` / software `AVFrame`. `VideoSession::present()` passes `VIDEO_FORMAT_NV12` (or `VIDEO_FORMAT_I420` on software fallback) straight to `obs_source_output_video`.
+  - Distinguish hard GPU/readback failures (`HardwareDecodeError` -> immediate `software-fallback`) from transient Wi-Fi bitstream corruption (`consecutive_hw_errors` threshold of `3` before disabling `D3D11VA`), so a single corrupt packet recovers on the next IDR without permanently downgrading a GPU decoder to CPU.
+  - Throttle periodic `[CamSure] Video` and `[CamSure] Decoder timing` OBS logs to 1 s for the first 10 s of a session and 10 s thereafter for multi-hour church stream hygiene.
+
+## D-042 — Full capability-gated remote camera controls in OBS Dock (2026-12-01)
+- **Context:** Phase C established `CSC2` v1 telemetry, tally, and identify signals, while operators still had to walk up to mounted phones during a church service to adjust focus, exposure/ISO/shutter, white balance/Kelvin, OIS/EIS, anti-flicker, torch, screen saver, or lens selection.
+- **Decision:** Extend `CSC2` v1 frames (`TYPE_HELLO`, `TYPE_STATUS`, `TYPE_ACK`, and `TYPE_COMMAND` `cmd`/`val`) to carry an active-route capability manifest (`caf`, `cflock`, `cfmax`, `cevmin`/`cevmax`/`cevstep`, `caelock`, `cme`/`cisomin`..`ctmax`, `cawblock`, `cwbm`, `cois`, `ceis`, `cab`, `ctorch`, `clens`) and live control state (`flk`, `fdist`, `ev`, `ael`, `em`, `iso`, `sh`, `wbm`, `wbk`, `awbl`, `ois`, `eis`, `ab`, `torch`, `dim`, `clkey`).
+- **Fail-closed capability gating & session binding:**
+  - Every UI section in the shared Qt Dock (`plugins/obs-camsure/src/camera-dock.cpp`, typed via `camera-dock-types.hpp`) is populated and enabled exclusively from active-route phone capabilities, never from saved scene data (`D-028`).
+  - Commands require matching live `(ssrc, session_nonce)` across the Dock, Windows receiver (`ZoomControl.cs`), macOS receiver (`macos-camera.cpp` / `control-v2.*`), and Android (`RemoteZoomClient` / `CameraToEncoderExperiment`), coalescing high-frequency slider drags (`focus_dist`, `wb_kelvin`, `ev`, `iso`, `shutter_ns`) and clamping `clens` payloads to fit the 1024-byte `CSC2` frame ceiling.
+  - On Android, `ControlProtocolV2.applyRemoteControlCommand` fails closed (returns `null`) whenever the active `CameraControls` lacks the requested capability, while `screen_saver` (`0`/`1`/`2`) and `lens_switch` route safely to `ScreenSaver` and `MainActivity`.
+  - macOS OBS builds can compile the shared Dock via `-DCAMSURE_MAC_ENABLE_DOCK=ON` alongside `macos-camera.cpp` `camsure::camera_dock_*` hooks.
+
+## D-041 — Live OBS tally, identify, and phone health telemetry (`CSC2` v1) (2026-12-01)
+
+**Status:** ACTIVE implementation; physical phone/OBS Studio Mode and Dock checks OPEN.
+See D-044 for the updated tally labels and Studio Mode preview selection.
+
+Extend per-source control with a bounded framed v1 protocol (`CSC2`, 16-byte
+big-endian header + flat `key=value` UTF-8 payload <= 1024 bytes) multiplexed
+on the existing TCP media port and Windows `<pipe>-zoom` duplex pipe alongside
+legacy 64-byte `CSZ1` frames. Android initiates `CSC2` `HELLO` with session
+nonce/SSRC and falls back automatically to `CSZ1` if a legacy receiver closes
+before a `CSC2` reply; Windows OBS and receiver similarly fall back to `CSZ1`
+when paired with legacy peers.
+
+OBS publishes core `libobs` tally (`obs_source_active()` = `Program` / LIVE,
+`obs_source_showing()` = `Preview`, else `Idle`) and monotonic one-shot
+**Identify** pulses (`idseq` + sanitized OBS source name) without blocking the
+video tick. Android renders Red/Green borders + badges in normal preview and a
+low-luminance corner dot during ScreenSaver Dim/Black mode, plus a 3-second
+Identify card. Android reports cached battery %, charging state, battery temp,
+thermal level, FPS, bitrate, and lens label; Windows receiver appends packet
+gaps and keyframe request counts for the **CamSure** OBS Dock. Intel macOS
+runs the same `CSC2` protocol in-process on its source media port.
+
+## D-040 — Stage white balance, anti-flicker, stabilization and framing guides (2026-11-30)
+
+**Status:** ACTIVE implementation; physical sanctuary-lighting and OIS/EIS checks OPEN.
+
+Extend Android `CameraControls` with capability-gated white balance presets
+(`CONTROL_AWB_MODE`) and manual Kelvin (`2500K–8000K` via `COLOR_CORRECTION_GAINS`
+only where `MANUAL_POST_PROCESSING` and color-correction keys are advertised),
+anti-flicker (`CONTROL_AE_ANTIBANDING_MODE`: Auto, 50 Hz, 60 Hz, Off),
+independent optical/electronic stabilization (`LENS_OPTICAL_STABILIZATION_MODE`,
+`CONTROL_VIDEO_STABILIZATION_MODE`), and canonical shutter stop chips (`1/30` to
+`1/500`) clamped to the active sensor and 30 fps frame period.
+
+White balance mode resets to `AUTO` on camera route changes; anti-flicker and
+OIS/EIS preferences persist in Settings and stay editable live. Display-only
+`FramingOverlayView` adds rule-of-thirds, crosshair, 90% title-safe / lower-third
+lyrics guides aligned to `PreviewGeometry.Frame`, and a compact live microphone
+peak/clipping meter when microphone streaming is active, without modifying
+Camera2/MediaCodec targets or touch handling.
+
+## D-039 — UDP keyframe recovery (`CSKF` v1) and selectable 30 fps bitrate (2026-11-30)
+
+**Status:** ACTIVE implementation; physical Wi-Fi drop/bitrate qualification OPEN.
+
+Receivers (Windows `CamSure.RtpReceiver` and macOS `obs-camsure`) send a 24-byte
+big-endian `CSKF` v1 UDP keyframe request back to the active RTP sender socket
+on packet loss, incomplete/stale access units, or decoder recovery. Both the
+receiver emission and Android `RtpH264Sender` consumption enforce a minimum
+250 ms cooldown per stream to prevent keyframe storms. Android validates the
+sender IP/port and SSRC before calling `MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME`.
+Older clients and receivers ignore or omit `CSKF` without compatibility loss.
+
+Android remains at 30 fps (`TARGET_FPS = 30`) and adds a persisted Settings
+**Video bitrate** preset (`Auto`, `4`, `6`, `8`, `12`, `16` Mbps, clamped to the
+encoder's advertised `bitrateRange`), locked while streaming. Encoder setup tries
+`KEY_PRIORITY = 0` and (API 29+) `KEY_MAX_B_FRAMES = 0`, automatically falling
+back to the base `MediaFormat` if an encoder rejects those hints.
+
+## D-038 — Intel macOS Wi-Fi video (2026-11-30)
+
+Target Ventura 13 and Intel OBS for the initial physical Wi-Fi qualification.
+Use an in-process native receiver for macOS because Ventura is outside the
+supported OS set for the existing Windows receiver's .NET 10 runtime. Keep the
+Android wire format. Use Bonjour for slot advertisement and VideoToolbox for
+H.264 output. Each source owns an independent UDP socket, lease, decoder and
+latest-frame slot. Qualify one stream at 720p/30 and 1080p/30 with the existing
+Android app on a phone that supports both modes.
+
+## D-037 — Native OBS camera dock (2026-11-29)
+
+The Windows build registers **CamSure** through the OBS frontend API.
+Each row follows the OBS source UUID and displays its name, connection and
+microphone status, and available zoom range. The dock refreshes while visible
+and releases source references after each refresh. Zoom uses the existing
+per-source control path and requires the same session nonce and SSRC the row
+displayed. Source properties continue to handle connection setup and diagnostics.
+The dock requires the OBS frontend and Qt build options. Source-only builds
+retain the native camera source and its properties.
+
+## D-036 — Android stream framing and preview gestures (2026-11-29)
+
+Keep immersive Fill as the existing preview default. **Fit to stream** is a saved
+display preference that fits a 16:9 stream-shaped viewport. It uses the current
+TextureView surface and preview buffer, including during streaming. Camera and
+encoder session ownership stays with the current route.
+
+Pinch uses the existing zoom request path and lens range. Tap-to-focus uses one
+temporary Camera2 AF region on routes that expose regional autofocus. It honors
+manual focus and focus lock. Return to the route's prior autofocus behavior 1.5
+seconds after a tap. The on-screen indicator denotes an autofocus request.
+
+## D-035 — Automatic wireless reconnect and OBS frame confirmation (2026-11-29)
+
+User authorized the recovery flow on Android and OBS. A foreground stream started
+by the user can rediscover and reclaim the same PC/source identity for 20 seconds
+after a wireless link failure. A retry reopens the existing capture pipeline and
+uses a new stream identity. Stop, surface loss, and backgrounding cancel it.
+Temporary loss of fresh frames can resolve on the current lease before restarting.
+Camera/permission failures end the attempt. Manual wireless and USB retain their
+existing workflows.
+
+The managed OBS source publishes the latest submitted video epoch and time to
+its own receiver through a local mapping. A feedback-capable lease renewal can
+report Live only for a fresh frame in the current receiver epoch and reserved
+SSRC. Older clients retain normal lease renewal and older receivers fall back
+to sender-only status. OBS can restart an unexpectedly exited automatic helper
+up to three times before reporting failure. Explicit Stop cancels that behavior.
+This supersedes D-032's automatic wireless transport-failure and status policy.
+
+## D-034 — Offline Windows OBS plugin setup (2026-10-25)
+
+User authorized a double-click installer to replace manual folder copying.
+Build a local Inno Setup package installing the complete native plugin/dependencies
+to ProgramData/obs-studio/plugins/obs-camsure, with a private self-contained win-x64
+.NET receiver and its exact runtime notices. This supersedes D-024's separately
+installed .NET prerequisite only for the setup EXE; manual framework-dependent
+staging remains supported. Do not change receiver, camera or transport behavior.
+Require OBS/receiver shutdown before setup/update/uninstall; never kill them.
+Use one stable application ID for upgrades and Windows Apps uninstall. No OBS core
+DLL, profile, scene or firewall changes. Keep runtime downloads out of setup.
+Unsigned development packaging and host acceptance do not close public signing,
+exact corresponding-source compliance or destination-PC physical camera gates.
+
+## D-033 — Live OBS microphone reception toggle (2026-10-24)
+
+User authorized enabling/disabling Receive this camera's microphone while video
+streams. This supersedes only D-025's pre-Start reception-setting restriction.
+OBS reception is independent from Android capture/permission/input selection.
+Keep the existing video/receiver/zoom owner and continuously anchored shared
+StreamClock on an audio-only settings update, including a video-only startup.
+Create the audio worker lazily on first enable; disable pauses its own pipe and
+waits without joining on the video thread. Re-enable reconnects with fresh bounded
+audio/converter state against the unchanged video clock. Full source teardown
+still cancels/joins both owners. One in-flight/OBS-buffered audio tail may finish;
+use the normal OBS mixer mute for an immediate output mute. No gain/mute/monitoring
+reset, phone capture command, wire-format/resampler/queue change or new audio port.
+Other restart-dependent settings remain locked. Physical listening/cadence and
+long-run A/V qualification remain open; see AUDIO_TESTING.md.
+
+## D-032 — Automatic wireless camera slots (2026-10-23)
+
+User authorized automatic wireless setup: OBS source presence makes reception
+ready; the phone chooses a named camera slot and presses Start. New sources
+default to OBS-managed automatic LAN reception, including after save/load.
+Existing explicitly unmanaged external receivers remain unmanaged. Explicit
+Stop stays stopped for that source lifetime; a fresh OBS/source load starts
+automatic slots again. This supersedes D-024's explicit startup and adapter/port
+requirements only for automatic wireless. USB retains its existing setup.
+
+Each source keeps its OBS UUID and independent pipe/receiver. Automatic LAN binds
+wildcard IPv4 with an OS-assigned media port; DNS-SD publishes source name, PC,
+UUID and up to sixteen Ethernet/Wi-Fi addresses. Phone discovery runs in the
+foreground, merges by PC/source identity, probes reachable local routes, remembers
+the chosen role and never silently substitutes another missing remembered slot.
+Bound the automatic phone sockets to the probed Android network, including
+existing optional microphone/zoom sockets, without process-wide network binding.
+No IP/adapter/port entry in normal use. Advanced manual paths remain available.
+
+A nonce-correlated 96-byte CSWS v1 handshake on the existing UDP media port
+reserves one installation/token/IP/SSRC for five seconds. Renew once per second
+on an independent phone worker; after three missed renewals stop the run. Stop
+releases; crash expires. Reject other peers/SSRCs before the unchanged RTP/PCM
+adapters. This is trusted-LAN session ownership, not authenticated pairing.
+Discovery, reachability, reservation and OBS-decoded video remain distinct states.
+The phone retains 'check OBS' while streaming; reservation is not decode proof.
+Transport/camera failure or backgrounding still requires fresh Start. No automatic
+camera restart or bitrate/codec/queue changes. Source rename preserves identity;
+its advertised label refreshes on the next receiver Start/load. Physical gates
+remain open; see WIRELESS_CONNECTION_TESTING.md.
+
+## D-031 — Foreground screen saving (2026-10-07)
+
+User authorized Normal/Dim/Black, optional idle delay and double-tap restoration.
+Default Normal with idle Off; persist configuration, never persist active blackout.
+Use per-window brightness, an input-blocking overlay and immersive system bars
+only while streaming in the foreground camera view. Preserve the TextureView,
+camera/encoder session, output quality, transport and optional audio. Double-tap,
+Back, Settings, stop/failure and background restore prior window brightness/bars.
+Black is an awake display, not lock-screen/background streaming. No preview
+suppression, foreground service, global brightness permission or wake lock.
+Battery/thermal savings and actual OBS continuity require physical measurements.
+
+
 ## D-030 — Local manual exposure foundation (2026-10-06)
 
 User authorized extending the existing phone CameraControls/repeating-request path
@@ -104,6 +341,12 @@ jitter and drift tests complement transport tests; physical music remains open.
 OBS receives float mono via obs_source_output_audio on the same async-video source.
 An OBS mixer channel is visible even with microphone reception disabled because
 source capabilities are registered statically; disabled sources submit no audio.
+
+2026-11-29 audio reorder update. The oldest eligible arrival sets the release
+deadline for timestamp-ordered audio. A newly arrived predecessor inherits that
+deadline. Retain the 30 ms reorder window, 10-block capacity, 100 ms age cap,
+PCM packet format, and OBS timestamp mapping. Measure skipped source sequence
+numbers at release, with a fresh baseline on epoch changes and pipe reconnect.
 
 See AUDIO_TESTING.md for bounds, compatibility and physical acceptance. This
 explicitly advances audio ahead of remaining roadmap qualification, without

@@ -1,41 +1,19 @@
 CamSure - Install on another Windows PC
 
-1. Install OBS Studio (64-bit) and the .NET 10 Runtime (Windows x64).
-   Tested OBS version: 32.2.2. No development tools are needed.
+EASY WINDOWS INSTALL (no folder copying or commands):
+1. Install OBS Studio 64-bit and close it.
+2. Run plugins\obs-camsure\dist\CamSure-Setup-0.1.0-x64.exe.
+3. Approve the Windows administrator prompt, then Install > Finish.
+4. Open OBS and add CamSure Camera, named Cam A.
+5. In the matching Android app, choose the PC and Cam A under Settings >
+   Connection > Camera slot. Return to the camera and press Start. Keep the
+   phone and PC on the same local network and look for Live in OBS.
 
-2. Close OBS before installing the plugin.
+Setup includes the receiver runtime: no separate .NET installation required.
+To transfer to another PC, take the setup EXE and matching Android APK.
+Uninstall using Windows Settings > Apps > Installed apps > CamSure OBS Plugin.
+This is an unsigned development build; test actual video on the destination PC.
+If Windows Firewall asks, allow the receiver on the appropriate private network.
 
-3. On this PC, copy the entire obs-camsure folder from:
-   E:\Game Development\Apps\CamSure\plugins\obs-camsure\stage\obs-camsure
-   You can transfer it using a USB drive or ZIP file.
-
-4. On the other PC, place that folder here:
-   C:\ProgramData\obs-studio\plugins\obs-camsure
-
-   The plugin DLL must end up here:
-   C:\ProgramData\obs-studio\plugins\obs-camsure\bin\64bit\obs-camsure.dll
-
-   Keep all files in bin and data, including the receiver and runtime DLLs.
-
-5. Open OBS. Select Sources > + > CamSure Camera.
-
-6. In the source properties:
-   - Enable Real camera video.
-   - Enable Manage receiver in OBS (no PowerShell).
-   - Select Wireless and the PC's network adapter/IPv4.
-   - Use port 5004 for the first camera.
-   - Click Start receiver.
-
-7. Connect the Android phone to the same local network as the PC.
-   Use the CamSure Android app version matched to the plugin package.
-   In CamSure Settings, use Find PCs and select the new PC.
-   Return to the camera screen and press Start.
-
-If no video appears:
-- Allow the CamSure receiver through Windows Firewall on the local network.
-- Check that the phone selected the new PC and the correct media port.
-- Confirm the receiver is running in OBS.
-- Check OBS Help > Log Files > View Current Log for CamSure messages.
-
-Internet is not needed during camera operation.
-This is a manual development package; test video on the new PC before use.
+See README-SETUP.md for Android installation, microphone controls, troubleshooting,
+USB Network, and the manual plugin installation alternative.
