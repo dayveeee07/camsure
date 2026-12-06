@@ -2,6 +2,7 @@
 #pragma once
 
 #include "../src/camera-dock-types.hpp"
+#include "../src/crew-channel.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -57,13 +58,16 @@ public:
  camsure::ZoomState zoom() const { return current_zoom; }
  camsure::RemoteCapabilities capabilities() const { return current_caps; }
  camsure::RemoteControlState controls() const { return current_controls; }
+ CrewStatus crew_status() const { return current_crew; }
 
  void reset();
  // Validates HELLO/STATUS/ACK from the phone and returns true if accepted.
  bool on_phone_frame(const FrameV2 &frame);
- std::vector<uint8_t> make_poll(int tally, uint32_t identify_seq, const std::string &identify_name);
+ std::vector<uint8_t> make_poll(int tally, uint32_t identify_seq, const std::string &identify_name,
+  std::optional<std::string_view> cue = std::nullopt);
  std::vector<uint8_t> make_command(int tally, uint32_t identify_seq, const std::string &identify_name,
-  uint32_t req_id, const std::string &cmd, const std::string &val, std::optional<float> zoom_req = std::nullopt);
+  uint32_t req_id, const std::string &cmd, const std::string &val, std::optional<float> zoom_req = std::nullopt,
+  std::optional<std::string_view> cue = std::nullopt);
 
 private:
  bool established = false;
@@ -73,6 +77,10 @@ private:
  camsure::ZoomState current_zoom;
  camsure::RemoteCapabilities current_caps;
  camsure::RemoteControlState current_controls;
+ CrewStatus current_crew;
+
+ std::map<std::string, std::string> tally_fields(int tally, uint32_t identify_seq, const std::string &identify_name,
+  std::optional<std::string_view> cue) const;
 };
 
 }

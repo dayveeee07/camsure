@@ -1,4 +1,4 @@
-name: CamSure Intel Mac Wi-Fi
+name: CamSure macOS Wi-Fi
 
 on:
   workflow_dispatch:
@@ -6,12 +6,29 @@ on:
     branches: ["codex/macos-wifi-build"]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  intel-ventura:
-    runs-on: macos-15-intel
+  build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Intel
+            runner: macos-15-intel
+            arch: x86_64
+            dmg: OBS-Studio-33.0.3-macOS-Intel.dmg
+            dmg_sha256: "45269723d1265563524cb3d635fe090a0b0e1104e3a2eb02ee5355bd16742903"
+            artifact_name: CamSure-Mac-Intel-v1.0.0
+          - label: AppleSilicon
+            runner: macos-15
+            arch: arm64
+            dmg: OBS-Studio-33.0.3-macOS-Apple.dmg
+            dmg_sha256: "92212873b6f84c54285203cac3f846590ac00dfad76b312cf266100ff5edf0c8"
+            artifact_name: CamSure-Mac-AppleSilicon-v1.0.0
     env:
       OBS_VERSION: "33.0.3"
     steps:
@@ -19,14 +36,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Get Intel OBS
+      - name: Get OBS Studio (${{ matrix.label }})
         shell: bash
         run: |
           set -euo pipefail
           release="https://github.com/obsproject/obs-studio/releases/download/${OBS_VERSION}"
-          image="$RUNNER_TEMP/OBS-Intel.dmg"
-          curl --fail --location --retry 3 --output "$image" "$release/OBS-Studio-${OBS_VERSION}-macOS-Intel.dmg"
-          echo "45269723d1265563524cb3d635fe090a0b0e1104e3a2eb02ee5355bd16742903  $image" | shasum -a 256 -c
+          image="$RUNNER_TEMP/OBS-${{ matrix.arch }}.dmg"
+          curl --fail --location --retry 3 --output "$image" "$release/${{ matrix.dmg }}"
+          echo "${{ matrix.dmg_sha256 }}  $image" | shasum -a 256 -c
           hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/obs-volume" "$image"
           test -d "$RUNNER_TEMP/obs-volume/OBS.app"
 
@@ -41,22 +58,22 @@ jobs:
           mkdir -p "$RUNNER_TEMP/obs-qt"
           tar -xf "$archive" -C "$RUNNER_TEMP/obs-qt"
 
-      - name: Build and verify the Ventura plugin
+      - name: Build and verify the Ventura plugin (${{ matrix.label }})
         shell: bash
         run: |
           set -euo pipefail
           build="$RUNNER_TEMP/camsure-build"
           cmake -S plugins/obs-camsure/macos -B "$build" -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
             -DCAMSURE_MAC_ENABLE_DOCK=ON "-DCMAKE_PREFIX_PATH=$RUNNER_TEMP/obs-qt" \
             "-DCAMSURE_OBS_APP=$RUNNER_TEMP/obs-volume/OBS.app"
           cmake --build "$build" --parallel
           ctest --test-dir "$build" --output-on-failure
-          payload="$RUNNER_TEMP/CamSure-Mac-Intel-WiFi"
+          payload="$RUNNER_TEMP/${{ matrix.artifact_name }}"
           cmake --install "$build" --prefix "$payload"
           bundle="$payload/obs-camsure.plugin"
           binary="$bundle/Contents/MacOS/obs-camsure"
-          xcrun lipo "$binary" -verify_arch x86_64
+          xcrun lipo "$binary" -verify_arch "${{ matrix.arch }}"
           xcrun vtool -show-build "$binary" | tee "$build/deployment.txt"
           grep -E 'minos[[:space:]]+13\.0(\.0)?[[:space:]]*$' "$build/deployment.txt"
           otool -L "$binary" | tee "$build/libraries.txt"
@@ -72,16 +89,47 @@ jobs:
           done < <(awk 'NR > 1 { print $1 }' "$build/libraries.txt")
           codesign --verify --strict --verbose=2 "$bundle"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist" | grep -Fx obs-camsure
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Contents/Info.plist" | grep -Fx 1.0.0
           cp plugins/obs-camsure/LICENSE "$payload/LICENSE"
           cp plugins/obs-camsure/macos/BETA-INSTALL.md "$payload/README.md"
           printf '\nSource used for this build: https://github.com/%s/tree/%s/plugins/obs-camsure\n' \
             "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> "$payload/README.md"
-          ditto -c -k --keepParent "$payload" "$RUNNER_TEMP/CamSure-Mac-Intel-WiFi.zip"
+          ditto -c -k --keepParent "$payload" "$RUNNER_TEMP/${{ matrix.artifact_name }}.zip"
 
       - name: Upload the plugin
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ runner.temp }}/CamSure-Mac-Intel-WiFi.zip
+          name: ${{ matrix.artifact_name }}
+          path: ${{ runner.temp }}/${{ matrix.artifact_name }}.zip
           archive: false
           if-no-files-found: error
           retention-days: 7
+
+  publish:
+    name: Publish macOS Release
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download built plugins
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish to GitHub Release v1.0.0-macos
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t zips < <(find dist -type f -name 'CamSure-Mac-*.zip' | sort)
+          test "${#zips[@]}" -eq 2
+          ls -lh "${zips[@]}"
+          if gh release view v1.0.0-macos --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v1.0.0-macos "${zips[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create v1.0.0-macos "${zips[@]}" --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "CamSure v1.0.0 (macOS OBS Plugins)" \
+              --notes "Prebuilt Intel (x86_64) and Apple Silicon (arm64) obs-camsure.plugin bundles for macOS 13+ / OBS Studio 33.0.3 (includes video, phone microphone audio, tally, crew cues, OBS dock, and remote camera controls)."
+          fi

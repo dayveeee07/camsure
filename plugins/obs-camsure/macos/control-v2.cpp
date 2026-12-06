@@ -179,6 +179,7 @@ void ControlSession::reset()
  current_zoom = {};
  current_caps = {};
  current_controls = {};
+ current_crew = {};
 }
 
 bool ControlSession::on_phone_frame(const FrameV2 &frame)
@@ -203,6 +204,7 @@ bool ControlSession::on_phone_frame(const FrameV2 &frame)
  }
 
  current_health.connected = true;
+ current_crew = read_crew_status(get_str);
  if (const auto *v = get_str("bat")) parse_i32(*v, current_health.battery_pct);
  if (const auto *v = get_str("chg")) current_health.charging = (*v == "1");
  if (const auto *v = get_str("temp")) parse_float(*v, current_health.temp_c);
@@ -268,28 +270,36 @@ bool ControlSession::on_phone_frame(const FrameV2 &frame)
  return true;
 }
 
-std::vector<uint8_t> ControlSession::make_poll(int tally, uint32_t identify_seq, const std::string &identify_name)
+std::map<std::string, std::string> ControlSession::tally_fields(
+ int tally, uint32_t identify_seq, const std::string &identify_name, std::optional<std::string_view> cue) const
 {
  std::map<std::string, std::string> fields;
  fields["nonce"] = std::to_string(session_nonce);
- fields["req"] = "0";
- fields["tally"] = std::to_string(std::clamp(tally, 0, 2));
+ fields["tally"] = std::to_string(std::clamp(tally, -1, 2));
  fields["idseq"] = std::to_string(identify_seq);
  const auto clean_name = sanitize_value(identify_name, 48);
  if (!clean_name.empty()) fields["idname"] = clean_name;
+ if (cue && tally >= 0) {
+  fields["crew_ui"] = "1";
+  if (!cue->empty()) fields["cue"] = *cue;
+ }
+ return fields;
+}
+
+std::vector<uint8_t> ControlSession::make_poll(int tally, uint32_t identify_seq, const std::string &identify_name,
+ std::optional<std::string_view> cue)
+{
+ auto fields = tally_fields(tally, identify_seq, identify_name, cue);
+ fields["req"] = "0";
  return encode_frame(type_poll, stream_ssrc, fields);
 }
 
 std::vector<uint8_t> ControlSession::make_command(int tally, uint32_t identify_seq, const std::string &identify_name,
- uint32_t req_id, const std::string &cmd, const std::string &val, std::optional<float> zoom_req)
+ uint32_t req_id, const std::string &cmd, const std::string &val, std::optional<float> zoom_req,
+ std::optional<std::string_view> cue)
 {
- std::map<std::string, std::string> fields;
- fields["nonce"] = std::to_string(session_nonce);
+ auto fields = tally_fields(tally, identify_seq, identify_name, cue);
  fields["req"] = std::to_string(req_id);
- fields["tally"] = std::to_string(std::clamp(tally, 0, 2));
- fields["idseq"] = std::to_string(identify_seq);
- const auto clean_name = sanitize_value(identify_name, 48);
- if (!clean_name.empty()) fields["idname"] = clean_name;
  if (zoom_req) {
   std::ostringstream z;
   z << std::fixed << std::setprecision(4) << *zoom_req;

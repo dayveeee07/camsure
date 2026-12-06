@@ -2,9 +2,7 @@
 #include "wireless-video.hpp"
 #include "wireless-audio.hpp"
 #include "control-v2.hpp"
-#ifdef CAMSURE_CAMERA_DOCK
 #include "../src/camera-dock.hpp"
-#endif
 
 #include <obs-module.h>
 #include <util/platform.h>
@@ -304,7 +302,7 @@ public:
 
  void set_tally(int tally)
  {
-  const int clamped = std::clamp(tally, 0, 2);
+  const int clamped = std::clamp(tally, -1, 2);
   target_tally.store(clamped);
  }
 
@@ -367,8 +365,16 @@ public:
   return true;
  }
 
+ uint32_t set_cue(camsure::CueMode mode, const std::string &text, const camsure::ZoomState &expected)
+ {
+  std::lock_guard<std::mutex> lock(mutex);
+  if (!control_active || !current_crew.supported || !expected.nonce ||
+      current_zoom.ssrc != expected.ssrc || current_zoom.nonce != expected.nonce) return 0;
+  return crew.set(mode, camsure::control::sanitize_value(text, 64), current_zoom.nonce);
+ }
+
  void dock_snapshot(camsure::PhoneTelemetry &telemetry, camsure::ZoomState &zoom,
-  camsure::RemoteCapabilities &caps, camsure::RemoteControlState &controls) const
+  camsure::RemoteCapabilities &caps, camsure::RemoteControlState &controls, camsure::CrewStatus &crew_status) const
  {
   std::lock_guard<std::mutex> lock(mutex);
   telemetry = current_health.to_telemetry();
@@ -376,6 +382,8 @@ public:
   zoom = current_zoom;
   caps = current_caps;
   controls = current_controls;
+  crew_status = current_crew;
+  crew_status.outgoing = crew.outgoing(current_zoom.nonce);
  }
 
  void present(obs_source_t *source)
@@ -484,6 +492,7 @@ private:
   auto last_control_tx = Clock::now();
   int sent_tally = 0;
   uint32_t sent_identify = 0;
+  std::optional<std::string> sent_cue;
   uint32_t control_req_seq = 0;
   auto close_tcp_client = [&]() {
    if (tcp_client.fd >= 0) {
@@ -495,6 +504,7 @@ private:
    tcp_tx_offset = 0;
    control_session.reset();
    awaiting_control_reply = false;
+   sent_cue.reset();
    {
     std::lock_guard<std::mutex> lock(mutex);
     control_active = false;
@@ -502,6 +512,8 @@ private:
     current_zoom = {};
     current_caps = {};
     current_controls = {};
+    current_crew = {};
+    crew.clear();
     pending_cmds.clear();
    }
   };
@@ -635,20 +647,21 @@ private:
      }
     }
    }
-   if (lease != slot.generation()) {
-    lease = slot.generation();
-    live = false;
-    has_media_peer = false;
-    media_ssrc = 0;
-    close_tcp_client();
-    reassembler = {};
-    decoder.reset();
-    waiting = true;
-    obs_origin = 0;
-    flush(lease);
-   }
    maybe_request_keyframe(now, false);
 
+   if (tcp_listen_idx != size_t(-1) && (descriptors[tcp_listen_idx].revents & POLLIN)) {
+    sockaddr_in peer{};
+    socklen_t peer_size = sizeof(peer);
+    const int accepted = accept(tcp_listen.fd, reinterpret_cast<sockaddr *>(&peer), &peer_size);
+    if (accepted >= 0) {
+     close_tcp_client();
+     fcntl(accepted, F_SETFL, O_NONBLOCK);
+     const int nodelay = 1;
+     setsockopt(accepted, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+     tcp_client.fd = accepted;
+     tcp_peer = peer;
+    }
+   }
    if (tcp_client_idx != size_t(-1) && tcp_client.fd >= 0) {
     const short rev = descriptors[tcp_client_idx].revents;
     if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
@@ -678,7 +691,8 @@ private:
        if (!consumed) { close_tcp_client(); break; }
        if (*consumed == 0) break;
        tcp_rx.erase(tcp_rx.begin(), tcp_rx.begin() + ptrdiff_t(*consumed));
-       if (!slot.owns_stream(tcp_peer.sin_addr.s_addr, frame.ssrc) || !control_session.on_phone_frame(frame)) {
+       if (!has_media_peer || tcp_peer.sin_addr.s_addr != media_peer.sin_addr.s_addr ||
+           frame.ssrc != media_ssrc || !control_session.on_phone_frame(frame)) {
         close_tcp_client();
         break;
        }
@@ -690,6 +704,7 @@ private:
         current_zoom = control_session.zoom();
         current_caps = control_session.capabilities();
         current_controls = control_session.controls();
+        current_crew = control_session.crew_status();
        }
        if (frame.type == camsure::control::type_hello) {
         const int t = target_tally.load();
@@ -700,7 +715,13 @@ private:
          id_seq = identify_seq;
          id_name = identify_name;
         }
+#ifdef CAMSURE_CAMERA_DOCK
+        tcp_tx = control_session.make_poll(t, id_seq, id_name, std::string_view{});
+        sent_cue = std::string{};
+#else
         tcp_tx = control_session.make_poll(t, id_seq, id_name);
+        sent_cue.reset();
+#endif
         tcp_tx_offset = 0;
         awaiting_control_reply = true;
         last_control_tx = now;
@@ -713,11 +734,15 @@ private:
       const int t = target_tally.load();
       uint32_t id_seq = 0;
       std::string id_name;
+      std::optional<std::string> cue;
       std::optional<PendingCmd> next_cmd;
       {
        std::lock_guard<std::mutex> lock(mutex);
        id_seq = identify_seq;
        id_name = identify_name;
+#ifdef CAMSURE_CAMERA_DOCK
+       cue = std::string(crew.for_phone(control_session.nonce()));
+#endif
        while (!pending_cmds.empty()) {
         auto candidate = std::move(pending_cmds.front());
         pending_cmds.erase(pending_cmds.begin());
@@ -730,37 +755,37 @@ private:
       if (next_cmd) {
        ++control_req_seq;
        tcp_tx = control_session.make_command(t, id_seq, id_name, control_req_seq,
-        next_cmd->cmd, next_cmd->val, next_cmd->zoom_req);
+        next_cmd->cmd, next_cmd->val, next_cmd->zoom_req, cue);
        tcp_tx_offset = 0;
        awaiting_control_reply = true;
        last_control_tx = now;
        sent_tally = t;
        sent_identify = id_seq;
-      } else if (t != sent_tally || id_seq != sent_identify || now - last_control_tx >= 100ms) {
-       tcp_tx = control_session.make_poll(t, id_seq, id_name);
+       sent_cue = cue;
+      } else if (t != sent_tally || id_seq != sent_identify || cue != sent_cue || now - last_control_tx >= 100ms) {
+       tcp_tx = control_session.make_poll(t, id_seq, id_name, cue);
        tcp_tx_offset = 0;
        awaiting_control_reply = true;
        last_control_tx = now;
        sent_tally = t;
        sent_identify = id_seq;
+       sent_cue = cue;
       }
      }
     }
    }
 
-   if (tcp_listen_idx != size_t(-1) && (descriptors[tcp_listen_idx].revents & POLLIN)) {
-    sockaddr_in peer{};
-    socklen_t peer_size = sizeof(peer);
-    Socket accepted{accept(tcp_listen.fd, reinterpret_cast<sockaddr *>(&peer), &peer_size)};
-    const int yes = 1;
-    if (accepted.fd >= 0 && slot.owns_peer(peer.sin_addr.s_addr) &&
-        fcntl(accepted.fd, F_SETFL, O_NONBLOCK) == 0 &&
-        setsockopt(accepted.fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes)) == 0) {
-     close_tcp_client();
-     setsockopt(accepted.fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));
-     tcp_client.fd = std::exchange(accepted.fd, -1);
-     tcp_peer = peer;
-    }
+   if (lease != slot.generation()) {
+    lease = slot.generation();
+    live = false;
+    has_media_peer = false;
+    media_ssrc = 0;
+    close_tcp_client();
+    reassembler = {};
+    decoder.reset();
+    waiting = true;
+    obs_origin = 0;
+    flush(lease);
    }
    if (presented != Time{} && now - presented >= 2s) {
     std::lock_guard<std::mutex> lock(mutex);
@@ -807,7 +832,7 @@ private:
  Time last_presented;
  uint64_t generation = 0, presented_frames = 0, current_kf_requests = 0;
  bool clear_output = false;
- std::atomic<int> target_tally{0};
+ std::atomic<int> target_tally{-1};
  uint32_t identify_seq = 0;
  std::string identify_name;
  bool control_active = false;
@@ -815,6 +840,8 @@ private:
  camsure::ZoomState current_zoom;
  camsure::RemoteCapabilities current_caps;
  camsure::RemoteControlState current_controls;
+ camsure::CrewStatus current_crew;
+ camsure::CrewChannel crew;
  std::vector<PendingCmd> pending_cmds;
  std::atomic<Status> current{Status::starting};
  std::atomic<bool> stop{false};
@@ -911,8 +938,7 @@ void tick(void *data, float) noexcept
      source.name = std::move(name);
      receiver->rename(source.name);
     }
-    const int tally = obs_source_active(source.obs) ? 2 : obs_source_showing(source.obs) ? 1 : 0;
-    receiver->set_tally(tally);
+    receiver->set_tally(int(camsure::obs_camera_tally(source.obs)));
     receiver->set_microphone_enabled(receive_microphone);
     receiver->present(source.obs);
     receiver->present_audio(source.obs);
@@ -941,6 +967,10 @@ obs_properties_t *properties(void *data)
  obs_properties_add_bool(props, "audio_enabled", "Receive phone microphone");
  const auto mic_status = source ? source->microphone_status.load() : MicrophoneStatus::off;
  obs_properties_add_text(props, "audio_status", microphone_label(mic_status), OBS_TEXT_INFO);
+#ifdef CAMSURE_CAMERA_DOCK
+ obs_properties_add_text(props, "crew_cues_help",
+  "Send and receive camera cues from Tools → CamSure Camera Cues.", OBS_TEXT_INFO);
+#endif
  const auto receiver = source ? source->current_receiver() : nullptr;
  const std::string health = receiver ? receiver->health_summary() : "Phone health: stopped";
  obs_properties_add_text(props, "health", health.c_str(), OBS_TEXT_INFO);
@@ -989,11 +1019,9 @@ CameraDockStatus camera_dock_status(obs_source_t *source)
  const auto st = s->status.load();
  out.connection = label(st);
  out.microphone = microphone_label(s->microphone_status.load());
- out.tally = obs_source_active(source) ? TallyState::Program
-  : obs_source_showing(source) ? TallyState::Preview
-  : TallyState::Idle;
+ out.tally = obs_camera_tally(source);
  if (const auto receiver = s->current_receiver()) {
-  receiver->dock_snapshot(out.telemetry, out.zoom, out.capabilities, out.controls);
+  receiver->dock_snapshot(out.telemetry, out.zoom, out.capabilities, out.controls, out.crew);
   out.zoom_value = out.zoom.available() ? double(out.zoom.requested) : 1.0;
  }
  return out;
@@ -1025,6 +1053,14 @@ bool camera_dock_command(obs_source_t *source, const std::string &cmd, const std
  const auto receiver = s ? s->current_receiver() : nullptr;
  return receiver && receiver->send_command(cmd, value, expected_ssrc, expected_nonce);
 }
+
+uint32_t camera_dock_cue(obs_source_t *source, CueMode mode, const std::string &text, const ZoomState &expected)
+{
+ std::lock_guard<std::mutex> lock(sources_mutex);
+ Source *s = find_source_locked(source);
+ const auto receiver = s ? s->current_receiver() : nullptr;
+ return receiver ? receiver->set_cue(mode, text, expected) : 0;
+}
 }
 #endif
 
@@ -1053,7 +1089,7 @@ bool obs_module_load(void)
 #ifdef CAMSURE_CAMERA_DOCK
  camsure::register_camera_dock();
 #endif
- blog(LOG_INFO, "[CamSure] macOS Wi-Fi plugin loaded");
+ blog(LOG_INFO, "[CamSure] macOS Wi-Fi plugin loaded (1.0.0)");
  return true;
 }
 

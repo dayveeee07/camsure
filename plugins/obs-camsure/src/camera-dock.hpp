@@ -2,6 +2,7 @@
 #pragma once
 
 #include "camera-dock-types.hpp"
+#include "crew-channel.hpp"
 #include <obs.h>
 
 namespace camsure {
@@ -16,13 +17,25 @@ struct CameraDockStatus {
 	double zoom_value = 1.0;
 	RemoteCapabilities capabilities;
 	RemoteControlState controls;
+	CrewStatus crew;
 };
+
+#ifdef CAMSURE_CAMERA_DOCK
+TallyState obs_camera_tally(obs_source_t *source);
+#else
+inline TallyState obs_camera_tally(obs_source_t *source)
+{
+	return obs_source_active(source) ? TallyState::Program :
+		obs_source_showing(source) ? TallyState::Preview : TallyState::Idle;
+}
+#endif
 
 CameraDockStatus camera_dock_status(obs_source_t *source);
 bool camera_dock_zoom(obs_source_t *source, double value, const ZoomState &expected);
 bool camera_dock_identify(obs_source_t *source);
 bool camera_dock_command(obs_source_t *source, const std::string &cmd, const std::string &value,
 	uint32_t expected_ssrc, uint64_t expected_nonce);
+uint32_t camera_dock_cue(obs_source_t *source, CueMode mode, const std::string &text, const ZoomState &expected);
 void register_camera_dock();
 void unregister_camera_dock();
 }

@@ -1,12 +1,12 @@
 cmake_minimum_required(VERSION 3.28)
 
 option(CAMSURE_MAC_PROTOCOL_TEST_ONLY "Build the Wi-Fi protocol probe without the macOS SDK" OFF)
-option(CAMSURE_MAC_ENABLE_DOCK "Build the CamSure Qt Dock for macOS OBS" OFF)
+option(CAMSURE_MAC_ENABLE_DOCK "Build the CamSure Qt Dock for macOS OBS" ON)
 if(NOT CAMSURE_MAC_PROTOCOL_TEST_ONLY)
-  set(CMAKE_OSX_ARCHITECTURES "x86_64" CACHE STRING "CamSure Wi-Fi beta architecture")
-  set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "CamSure Wi-Fi beta minimum macOS")
+  set(CMAKE_OSX_ARCHITECTURES "x86_64" CACHE STRING "CamSure Wi-Fi release architecture")
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "CamSure Wi-Fi release minimum macOS")
 endif()
-project(CamSureMac LANGUAGES CXX)
+project(CamSureMac VERSION 1.0.0 LANGUAGES CXX)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -21,7 +21,7 @@ if(NOT APPLE)
   message(FATAL_ERROR "The CamSure macOS bundle needs Apple's SDK. Use CAMSURE_MAC_PROTOCOL_TEST_ONLY for the host probe.")
 endif()
 
-set(CAMSURE_OBS_APP "/Applications/OBS.app" CACHE PATH "Installed Intel OBS Studio app")
+set(CAMSURE_OBS_APP "/Applications/OBS.app" CACHE PATH "Installed OBS Studio app")
 set(CAMSURE_OBS_SOURCE "" CACHE PATH "Optional source tree matching the installed OBS version")
 include(FetchContent)
 set(obs_frameworks "${CAMSURE_OBS_APP}/Contents/Frameworks")
@@ -62,14 +62,17 @@ add_library(obs-camsure MODULE macos-camera.cpp wireless-video.cpp wireless-audi
 target_compile_features(obs-camsure PRIVATE cxx_std_17)
 target_include_directories(obs-camsure SYSTEM PRIVATE
   "${obs_headers_dir}" "${CMAKE_CURRENT_BINARY_DIR}" "${simde_headers_SOURCE_DIR}")
+target_include_directories(obs-camsure PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 if(CAMSURE_MAC_ENABLE_DOCK)
   find_library(obs_frontend_lib NAMES obs-frontend-api obs-frontend-api.dylib libobs-frontend-api.1.dylib
     PATHS "${obs_frameworks}" NO_DEFAULT_PATH REQUIRED)
-  find_package(Qt6 REQUIRED COMPONENTS Widgets)
+  find_path(obs_frontend_headers obs-frontend-api.h
+    PATHS "${CAMSURE_OBS_SOURCE}/frontend/api" "${CAMSURE_OBS_SOURCE}/UI/obs-frontend-api" NO_DEFAULT_PATH REQUIRED)
+  find_package(Qt6 REQUIRED COMPONENTS Widgets Core)
   target_sources(obs-camsure PRIVATE ../src/camera-dock.cpp)
-  target_include_directories(obs-camsure SYSTEM PRIVATE "${CAMSURE_OBS_SOURCE}/frontend/api")
+  target_include_directories(obs-camsure SYSTEM PRIVATE "${obs_frontend_headers}")
   target_compile_definitions(obs-camsure PRIVATE CAMSURE_CAMERA_DOCK)
-  target_link_libraries(obs-camsure PRIVATE "${obs_frontend_lib}" Qt6::Widgets)
+  target_link_libraries(obs-camsure PRIVATE "${obs_frontend_lib}" Qt6::Widgets Qt6::Core)
 endif()
 # macOS exports Bonjour's DNSService APIs through the default system library.
 # Pass libobs directly to the linker. The OBS app contains runtime-only Qt

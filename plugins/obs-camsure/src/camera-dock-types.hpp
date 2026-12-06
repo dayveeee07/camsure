@@ -9,7 +9,7 @@
 
 namespace camsure {
 
-enum class TallyState : int { Idle = 0, Preview = 1, Program = 2 };
+enum class TallyState : int { Unknown = -1, Idle = 0, Preview = 1, Program = 2 };
 
 struct PhoneTelemetry {
  bool v2 = false;

@@ -5,13 +5,18 @@
 #include <obs.hpp>
 
 #include <QApplication>
+#include <QDockWidget>
 #include <QComboBox>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHideEvent>
+#include <QInputDialog>
 #include <QLabel>
+#include <QMenu>
 #include <QPushButton>
+#include <QPointer>
 #include <QScrollArea>
+#include <QSettings>
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -23,6 +28,8 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <mutex>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -31,6 +38,73 @@ namespace {
 constexpr char dock_id[] = "camsure-cameras";
 constexpr int zoom_units = 100;
 bool dock_registered = false;
+QPointer<QAction> open_cues_action;
+QTimer *preview_timer = nullptr;
+std::mutex preview_mutex;
+using PreviewCameras = std::set<std::string, std::less<>>;
+PreviewCameras preview_cameras;
+
+void refresh_preview_tally()
+{
+	OBSSourceAutoRelease preview = obs_frontend_get_current_preview_scene();
+	PreviewCameras cameras;
+	if (preview) {
+		obs_source_enum_active_tree(preview, [](obs_source_t *, obs_source_t *source, void *data) {
+			if (std::strcmp(obs_source_get_id(source), camera_source_id) == 0)
+				static_cast<PreviewCameras *>(data)->emplace(obs_source_get_uuid(source));
+		}, &cameras);
+	}
+	std::lock_guard<std::mutex> lock(preview_mutex);
+	preview_cameras.swap(cameras);
+}
+
+QStringList shot_presets()
+{
+	QSettings settings(QStringLiteral("CamSure"), QStringLiteral("OBS Camera Dock"));
+	const QStringList defaults = {QStringLiteral("Go wide"), QStringLiteral("Go tighter"), QStringLiteral("Pulpit · tight"),
+		QStringLiteral("Choir · wide")};
+	return settings.value(QStringLiteral("shotPresets"), defaults).toStringList();
+}
+
+QString cue_mode_label(CueMode mode)
+{
+	if (mode == CueMode::MoveNow) return QStringLiteral("Move now");
+	if (mode == CueMode::NextShot) return QStringLiteral("Next shot");
+	return QStringLiteral("Crew cue");
+}
+
+QString crew_reply_label(const std::string &reply)
+{
+	if (reply == "ready") return QStringLiteral("Ready");
+	if (reply == "moment") return QStringLiteral("Need a moment");
+	if (reply == "cant") return QStringLiteral("Can’t get shot");
+	if (reply == "help") return QStringLiteral("Need help");
+	return {};
+}
+
+struct ReplyPillStyle {
+	QString label;
+	const char *bg = nullptr;
+	const char *hover = nullptr;
+	const char *border = nullptr;
+	const char *pulse_border = nullptr;
+	const char *text = nullptr;
+	const char *row_accent = nullptr;
+	bool urgent = false;
+};
+
+ReplyPillStyle reply_pill_style(const std::string &reply)
+{
+	if (reply == "ready")
+		return {QStringLiteral("✓ READY   ×"), "#0f766e", "#115e59", "#2dd4bf", "#ccfbf1", "#ffffff", nullptr, false};
+	if (reply == "moment")
+		return {QStringLiteral("● NEED A MOMENT   ×"), "#f59e0b", "#d97706", "#fde68a", "#ffffff", "#111827", nullptr, false};
+	if (reply == "cant")
+		return {QStringLiteral("✕ CAN’T GET SHOT   ×"), "#ea580c", "#c2410c", "#fdba74", "#ffffff", "#ffffff", "#ea580c", true};
+	if (reply == "help")
+		return {QStringLiteral("▲ NEED HELP   ×"), "#be185d", "#9d174d", "#f9a8d4", "#ffffff", "#ffffff", "#ec4899", true};
+	return {};
+}
 
 QString wb_label(const std::string &id)
 {
@@ -85,6 +159,19 @@ double pos_to_log(int pos, double minimum, double maximum)
 	return std::clamp(std::exp(std::log(minimum) + (double(pos) / 1000.0) * std::log(maximum / minimum)), minimum, maximum);
 }
 
+QString row_frame_style(const char *accent_hex)
+{
+	return QStringLiteral(
+		"QFrame#camsureCameraRow { border: 1px solid rgba(128, 128, 128, 0.28); "
+		"border-left: 3px solid %1; border-radius: 6px; background-color: rgba(128, 128, 128, 0.06); } "
+		"QWidget#camsureSubCard { border: 1px solid rgba(128, 128, 128, 0.22); "
+		"border-radius: 5px; background-color: rgba(128, 128, 128, 0.07); } "
+		"QFrame#camsureCameraRow QPushButton { padding: 3px 8px; border-radius: 4px; "
+		"border: 1px solid rgba(128, 128, 128, 0.30); } "
+		"QFrame#camsureCameraRow QPushButton:checked { border: 1px solid #d99b1e; "
+		"background-color: rgba(217, 155, 30, 0.22); }").arg(QString::fromLatin1(accent_hex));
+}
+
 class CameraRow final : public QFrame {
 	std::string uuid;
 	QLabel *name = new QLabel(this);
@@ -92,6 +179,29 @@ class CameraRow final : public QFrame {
 	QPushButton *identify = new QPushButton(QStringLiteral("Identify"), this);
 	QPushButton *dim_btn = new QPushButton(QStringLiteral("Dim"), this);
 	QPushButton *controls_toggle = new QPushButton(QStringLiteral("Controls"), this);
+	QPushButton *cue_button = new QPushButton(QStringLiteral("Send cue"), this);
+	QMenu *cue_menu = new QMenu(cue_button);
+	QLabel *cue_status = new QLabel(this);
+	QPushButton *reply_pill = new QPushButton(this);
+	QTimer reply_pulse_timer{this};
+	struct ReplyKey {
+		uint64_t nonce = 0;
+		uint32_t reply_to = 0;
+		std::string reply;
+		bool empty() const { return reply.empty(); }
+		bool operator==(const ReplyKey &other) const
+		{
+			return nonce == other.nonce && reply_to == other.reply_to && reply == other.reply;
+		}
+		bool operator!=(const ReplyKey &other) const { return !(*this == other); }
+	};
+	ReplyKey last_reply_key;
+	ReplyKey ack_reply_key;
+	std::string active_reply_wire;
+	int reply_pulse_ticks = 0;
+	bool reply_pulse_bright = false;
+	QLabel *cue_error = new QLabel(this);
+	CrewStatus crew;
 
 	QLabel *connection = new QLabel(this);
 	QLabel *health = new QLabel(this);
@@ -143,6 +253,7 @@ class CameraRow final : public QFrame {
 	std::vector<std::string> cached_wb_modes;
 	std::vector<std::string> cached_ab_modes;
 	std::vector<RemoteLensOption> cached_lenses;
+	std::string last_row_accent;
 
 	void show_zoom(int value)
 	{
@@ -156,14 +267,170 @@ class CameraRow final : public QFrame {
 			camera_dock_command(source, cmd, val, zoom_state.ssrc, zoom_state.nonce);
 	}
 
+	void send_cue(CueMode mode, const QString &text, const ZoomState &expected)
+	{
+		OBSSourceAutoRelease source = obs_get_source_by_uuid(uuid.c_str());
+		const bool sent = source && !obs_source_removed(source) &&
+			std::strcmp(obs_source_get_id(source), camera_source_id) == 0 &&
+			camera_dock_cue(source, mode, text.toStdString(), expected) != 0;
+		if (sent) ack_reply_key = {};
+		cue_error->setText(sent ? QString() : QStringLiteral("Cue unavailable. Check the camera connection and cue text."));
+		cue_error->setVisible(!sent);
+	}
+
+	void open_cue_editor(CueMode mode, const ZoomState &expected)
+	{
+		auto *editor = new QInputDialog(this);
+		editor->setAttribute(Qt::WA_DeleteOnClose);
+		editor->setWindowTitle(QStringLiteral("%1 · %2").arg(name->text(), cue_mode_label(mode)));
+		editor->setLabelText(QStringLiteral("Shot or instruction"));
+		editor->setOkButtonText(QStringLiteral("Send"));
+		connect(editor, &QInputDialog::textValueSelected, this, [this, mode, expected](const QString &text) {
+			send_cue(mode, text.simplified(), expected);
+		});
+		editor->open();
+	}
+
+	void edit_presets()
+	{
+		auto *editor = new QInputDialog(this);
+		editor->setAttribute(Qt::WA_DeleteOnClose);
+		editor->setWindowTitle(QStringLiteral("CamSure shot presets"));
+		editor->setLabelText(QStringLiteral("Enter one preset per line, up to 16."));
+		editor->setOption(QInputDialog::UsePlainTextEditForTextInput);
+		editor->setTextValue(shot_presets().join(QLatin1Char('\n')));
+		connect(editor, &QInputDialog::textValueSelected, this, [](const QString &text) {
+			QStringList presets;
+			for (const auto &line : text.split(QLatin1Char('\n'))) {
+				const auto preset = line.simplified().left(64);
+				if (!preset.isEmpty() && !presets.contains(preset)) presets.append(preset);
+				if (presets.size() == 16) break;
+			}
+			QSettings settings(QStringLiteral("CamSure"), QStringLiteral("OBS Camera Dock"));
+			settings.setValue(QStringLiteral("shotPresets"), presets);
+		});
+		editor->open();
+	}
+
+	void populate_cues()
+	{
+		cue_menu->clear();
+		const auto expected = zoom_state;
+		const auto presets = shot_presets();
+		for (const auto &instruction : {QStringLiteral("Stand by"), QStringLiteral("Hold shot")}) {
+			auto *action = cue_menu->addAction(instruction, this, [this, instruction, expected]() {
+				send_cue(CueMode::Instruction, instruction, expected);
+			});
+			action->setEnabled(crew.supported);
+		}
+		cue_menu->addSeparator();
+		for (const auto mode : {CueMode::NextShot, CueMode::MoveNow}) {
+			auto *group = cue_menu->addMenu(cue_mode_label(mode));
+			group->setEnabled(crew.supported);
+			for (const auto &preset : presets) {
+				QString menu_label = preset;
+				menu_label.replace(QLatin1Char('&'), QStringLiteral("&&"));
+				group->addAction(menu_label, this, [this, mode, preset, expected]() { send_cue(mode, preset, expected); });
+			}
+			group->addAction(QStringLiteral("Custom cue…"), this, [this, mode, expected]() { open_cue_editor(mode, expected); });
+		}
+		auto *clear = cue_menu->addAction(QStringLiteral("Clear cue"), this, [this, expected]() {
+			send_cue(CueMode::Clear, {}, expected);
+		});
+		clear->setEnabled(crew.supported && crew.outgoing.id != 0);
+		cue_menu->addSeparator();
+		cue_menu->addAction(QStringLiteral("Edit shot presets…"), this, [this]() { edit_presets(); });
+	}
+
+	void apply_reply_visuals()
+	{
+		if (active_reply_wire.empty()) {
+			reply_pill->hide();
+			setStyleSheet(QString());
+			return;
+		}
+		const auto style = reply_pill_style(active_reply_wire);
+		if (!style.bg) {
+			reply_pill->hide();
+			setStyleSheet(QString());
+			return;
+		}
+		reply_pill->setText(style.label);
+		reply_pill->setAccessibleName(
+			QStringLiteral("Camera reply: %1. Click to acknowledge.").arg(crew_reply_label(active_reply_wire)));
+		reply_pill->setStyleSheet(QStringLiteral(
+			"QPushButton#camsureReplyPill {"
+			" background-color: %1; color: %2; font-weight: bold;"
+			" border: 2px solid %3; border-radius: 11px; padding: 3px 10px;"
+			" }"
+			"QPushButton#camsureReplyPill:hover { background-color: %4; }")
+			.arg(QString::fromLatin1(style.bg), QString::fromLatin1(style.text),
+				QString::fromLatin1(reply_pulse_bright ? style.pulse_border : style.border),
+				QString::fromLatin1(style.hover)));
+		reply_pill->show();
+		if (style.urgent && style.row_accent) {
+			setStyleSheet(QStringLiteral("QFrame#camsureCameraRow { border-left: 4px solid %1; }")
+				.arg(QString::fromLatin1(style.row_accent)));
+		} else {
+			setStyleSheet(QString());
+		}
+	}
+
+	void update_cue_status()
+	{
+		QString text;
+		if (crew.outgoing.id) {
+			text = QStringLiteral("%1 · %2 · %3").arg(
+				cue_mode_label(crew.outgoing.mode),
+				QString::fromStdString(crew.outgoing.text),
+				crew.seen == crew.outgoing.id ? QStringLiteral("Seen") : QStringLiteral("Sending…"));
+		}
+		cue_status->setText(text);
+		cue_status->setVisible(!text.isEmpty());
+
+		const bool reply_matches = (crew.reply_to == 0 || crew.reply_to == crew.outgoing.id) &&
+			!crew_reply_label(crew.reply).isEmpty() && zoom_state.nonce != 0;
+		if (!reply_matches) {
+			last_reply_key = {};
+			ack_reply_key = {};
+			active_reply_wire.clear();
+			reply_pulse_timer.stop();
+			reply_pulse_ticks = 0;
+			reply_pulse_bright = false;
+			apply_reply_visuals();
+			return;
+		}
+		const ReplyKey current{zoom_state.nonce, crew.reply_to, crew.reply};
+		if (current != last_reply_key) {
+			last_reply_key = current;
+			if (current != ack_reply_key) {
+				reply_pulse_ticks = 10; // 10 x 300ms = 3 seconds
+				reply_pulse_bright = true;
+				reply_pulse_timer.start(300);
+			}
+		}
+		if (current == ack_reply_key) {
+			active_reply_wire.clear();
+			reply_pulse_timer.stop();
+			reply_pulse_ticks = 0;
+			reply_pulse_bright = false;
+		} else {
+			active_reply_wire = crew.reply;
+		}
+		apply_reply_visuals();
+	}
+
 public:
 	explicit CameraRow(std::string source_uuid, QWidget *parent)
 		: QFrame(parent), uuid(std::move(source_uuid))
 	{
 		setFrameShape(QFrame::StyledPanel);
+		setObjectName(QStringLiteral("camsureCameraRow"));
+		last_row_accent = "#5a6270";
+		setStyleSheet(row_frame_style("#5a6270"));
 		auto *layout = new QVBoxLayout(this);
-		layout->setContentsMargins(8, 6, 8, 6);
-		layout->setSpacing(3);
+		layout->setContentsMargins(10, 8, 10, 8);
+		layout->setSpacing(5);
 
 		auto *header = new QHBoxLayout;
 		header->setSpacing(4);
@@ -205,9 +472,60 @@ public:
 		header->addWidget(controls_toggle);
 		layout->addLayout(header);
 
+		auto *cues = new QHBoxLayout;
+		cue_button->setAutoDefault(false);
+		cue_button->setMenu(cue_menu);
+		connect(cue_menu, &QMenu::aboutToShow, this, [this]() { populate_cues(); });
+		cues->addWidget(cue_button);
+		cue_status->setTextFormat(Qt::PlainText);
+		cue_status->setWordWrap(true);
+		cue_status->hide();
+		cues->addWidget(cue_status, 1);
+		layout->addLayout(cues);
+
+		reply_pill->setObjectName(QStringLiteral("camsureReplyPill"));
+		reply_pill->setAutoDefault(false);
+		reply_pill->setFlat(true);
+		reply_pill->setCursor(Qt::PointingHandCursor);
+		reply_pill->setToolTip(QStringLiteral("Camera reply — click to acknowledge"));
+		reply_pill->hide();
+		connect(reply_pill, &QPushButton::clicked, this, [this]() {
+			if (!last_reply_key.empty())
+				ack_reply_key = last_reply_key;
+			active_reply_wire.clear();
+			reply_pulse_timer.stop();
+			reply_pulse_ticks = 0;
+			reply_pulse_bright = false;
+			apply_reply_visuals();
+		});
+		connect(&reply_pulse_timer, &QTimer::timeout, this, [this]() {
+			if (reply_pulse_ticks <= 1 || active_reply_wire.empty()) {
+				reply_pulse_timer.stop();
+				reply_pulse_ticks = 0;
+				reply_pulse_bright = false;
+			} else {
+				--reply_pulse_ticks;
+				reply_pulse_bright = !reply_pulse_bright;
+			}
+			apply_reply_visuals();
+		});
+		auto *reply_row = new QHBoxLayout;
+		reply_row->setContentsMargins(0, 2, 0, 2);
+		reply_row->addWidget(reply_pill, 0, Qt::AlignLeft);
+		reply_row->addStretch(1);
+		layout->addLayout(reply_row);
+
+		cue_error->setTextFormat(Qt::PlainText);
+		cue_error->setWordWrap(true);
+		cue_error->hide();
+		layout->addWidget(cue_error);
+
 		for (auto *label : {connection, health, microphone}) {
 			label->setTextFormat(Qt::PlainText);
 			label->setWordWrap(true);
+			auto small_font = label->font();
+			if (small_font.pointSize() > 9) small_font.setPointSize(small_font.pointSize() - 1);
+			label->setFont(small_font);
 			layout->addWidget(label);
 		}
 		health->setVisible(false);
@@ -242,9 +560,10 @@ public:
 		d_layout->setSpacing(6);
 
 		// Focus box
+		focus_box->setObjectName(QStringLiteral("camsureSubCard"));
 		auto *f_layout = new QVBoxLayout(focus_box);
-		f_layout->setContentsMargins(0, 0, 0, 0);
-		f_layout->setSpacing(3);
+		f_layout->setContentsMargins(8, 6, 8, 6);
+		f_layout->setSpacing(4);
 		auto *f_row = new QHBoxLayout;
 		f_row->addWidget(new QLabel(QStringLiteral("Focus"), focus_box));
 		af_btn->setAutoDefault(false);
@@ -270,9 +589,10 @@ public:
 		d_layout->addWidget(focus_box);
 
 		// Exposure box
+		exposure_box->setObjectName(QStringLiteral("camsureSubCard"));
 		auto *e_layout = new QVBoxLayout(exposure_box);
-		e_layout->setContentsMargins(0, 0, 0, 0);
-		e_layout->setSpacing(3);
+		e_layout->setContentsMargins(8, 6, 8, 6);
+		e_layout->setSpacing(4);
 		auto *e_head = new QHBoxLayout;
 		e_head->addWidget(new QLabel(QStringLiteral("Exposure"), exposure_box));
 		exp_mode_btn->setAutoDefault(false);
@@ -344,9 +664,10 @@ public:
 		d_layout->addWidget(exposure_box);
 
 		// Color & Optics box
+		color_box->setObjectName(QStringLiteral("camsureSubCard"));
 		auto *c_layout = new QVBoxLayout(color_box);
-		c_layout->setContentsMargins(0, 0, 0, 0);
-		c_layout->setSpacing(3);
+		c_layout->setContentsMargins(8, 6, 8, 6);
+		c_layout->setSpacing(4);
 		auto *wb_row = new QHBoxLayout;
 		wb_row->addWidget(new QLabel(QStringLiteral("WB"), color_box));
 		wb_row->addWidget(wb_combo, 1);
@@ -575,19 +896,32 @@ public:
 	void update_status(const QString &title, const CameraDockStatus &status)
 	{
 		name->setText(title);
+		const char *accent = "#5a6270";
 		switch (status.tally) {
 		case TallyState::Program:
-			tally->setText(QStringLiteral("LIVE"));
-			tally->setStyleSheet(QStringLiteral("QLabel { background-color: #d32f2f; color: #ffffff; font-weight: bold; border-radius: 3px; padding: 1px 6px; }"));
+			accent = "#e53935";
+			tally->setText(QStringLiteral("ON AIR"));
+			tally->setStyleSheet(QStringLiteral("QLabel { background-color: #d32f2f; color: #ffffff; font-size: 10px; font-weight: bold; border-radius: 9px; padding: 2px 8px; }"));
 			break;
 		case TallyState::Preview:
-			tally->setText(QStringLiteral("PVW"));
-			tally->setStyleSheet(QStringLiteral("QLabel { background-color: #2e7d32; color: #ffffff; font-weight: bold; border-radius: 3px; padding: 1px 6px; }"));
+			accent = "#2e7d32";
+			tally->setText(QStringLiteral("PREVIEW"));
+			tally->setStyleSheet(QStringLiteral("QLabel { background-color: #2e7d32; color: #ffffff; font-size: 10px; font-weight: bold; border-radius: 9px; padding: 2px 8px; }"));
 			break;
-		default:
-			tally->setText(QStringLiteral("IDLE"));
-			tally->setStyleSheet(QStringLiteral("QLabel { background-color: #555555; color: #e0e0e0; border-radius: 3px; padding: 1px 6px; }"));
+		case TallyState::Idle:
+			accent = "#5a6270";
+			tally->setText(QStringLiteral("OFF AIR"));
+			tally->setStyleSheet(QStringLiteral("QLabel { background-color: #4b525e; color: #e2e6ec; font-size: 10px; font-weight: bold; border-radius: 9px; padding: 2px 8px; }"));
 			break;
+		case TallyState::Unknown:
+			accent = "#815110";
+			tally->setText(QStringLiteral("OBS STATUS UNKNOWN"));
+			tally->setStyleSheet(QStringLiteral("QLabel { background-color: #815110; color: #ffffff; font-size: 10px; font-weight: bold; border-radius: 9px; padding: 2px 8px; }"));
+			break;
+		}
+		if (last_row_accent != accent) {
+			last_row_accent = accent;
+			setStyleSheet(row_frame_style(accent));
 		}
 		identify->setEnabled(status.telemetry.v2);
 		identify->setAccessibleName(QStringLiteral("Identify %1").arg(title));
@@ -618,6 +952,16 @@ public:
 		const auto &state = status.zoom;
 		const bool same_session = zoom_state.nonce == state.nonce && zoom_state.ssrc == state.ssrc;
 		zoom_state = state;
+		if (!same_session) {
+			cue_error->hide();
+			last_reply_key = {};
+			ack_reply_key = {};
+		}
+		crew = status.crew;
+		cue_button->setAccessibleName(QStringLiteral("Send cue to %1").arg(title));
+		cue_button->setToolTip(crew.supported ? QStringLiteral("Send a cue to this camera") :
+			QStringLiteral("Cues become available when an updated phone is connected."));
+		update_cue_status();
 		{
 			const QSignalBlocker block(zoom);
 			const bool valid_range = state.available() && double(state.maximum) * zoom_units < std::numeric_limits<int>::max();
@@ -738,7 +1082,17 @@ void frontend_event(obs_frontend_event event, void *)
 {
 	if (event == OBS_FRONTEND_EVENT_EXIT)
 		unregister_camera_dock();
+	else if (event == OBS_FRONTEND_EVENT_PREVIEW_SCENE_CHANGED || event == OBS_FRONTEND_EVENT_STUDIO_MODE_ENABLED ||
+		event == OBS_FRONTEND_EVENT_STUDIO_MODE_DISABLED)
+		refresh_preview_tally();
 }
+}
+
+TallyState obs_camera_tally(obs_source_t *source)
+{
+	if (obs_source_active(source)) return TallyState::Program;
+	std::lock_guard<std::mutex> lock(preview_mutex);
+	return preview_cameras.count(obs_source_get_uuid(source)) ? TallyState::Preview : TallyState::Idle;
 }
 
 void register_camera_dock()
@@ -748,7 +1102,21 @@ void register_camera_dock()
 	auto *dock = new CameraDock;
 	dock_registered = obs_frontend_add_dock_by_id(dock_id, "CamSure", dock);
 	if (dock_registered) {
+		auto *window = static_cast<QWidget *>(obs_frontend_get_main_window());
+		const QPointer<QDockWidget> dock_window = window->findChild<QDockWidget *>(QString::fromLatin1(dock_id));
+		open_cues_action = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("CamSure Camera Cues"));
+		if (open_cues_action) {
+			QObject::connect(open_cues_action, &QAction::triggered, dock, [dock_window]() {
+				if (!dock_window) return;
+				dock_window->show();
+				dock_window->raise();
+				if (dock_window->isFloating()) dock_window->activateWindow();
+			});
+		}
 		obs_frontend_add_event_callback(frontend_event, nullptr);
+		preview_timer = new QTimer(dock);
+		QObject::connect(preview_timer, &QTimer::timeout, dock, refresh_preview_tally);
+		preview_timer->start(100);
 		blog(LOG_INFO, "[CamSure] Registered CamSure in the OBS Docks menu");
 	} else {
 		delete dock;
@@ -761,6 +1129,13 @@ void unregister_camera_dock()
 	if (!dock_registered)
 		return;
 	dock_registered = false;
+	delete open_cues_action.data();
+	preview_timer->stop();
+	preview_timer = nullptr;
+	{
+		std::lock_guard<std::mutex> lock(preview_mutex);
+		preview_cameras.clear();
+	}
 	obs_frontend_remove_event_callback(frontend_event, nullptr);
 	obs_frontend_remove_dock(dock_id);
 }

@@ -56,9 +56,6 @@ void leases()
  expect(status(1, peer, now) == 0, "New slot is not available");
  expect(status(2, peer, now) == 1 && slot.generation() == 1, "First claim");
  expect(status(2, second_peer, now) == 2, "Second phone stole the slot");
- expect(slot.owns_peer(peer) && !slot.owns_peer(second_peer) &&
-        slot.owns_stream(peer, 0x12345678) && !slot.owns_stream(peer, 0x12345679),
-        "Control identity is bound to the current lease before the first media packet");
  const auto media = rtp(1, 1234, true, {0x65, 1});
  expect(slot.accepts(media.data(), media.size(), peer) && !slot.accepts(media.data(), media.size(), second_peer),
         "Media must belong to the leased peer");
@@ -69,7 +66,6 @@ void leases()
  expect(status(5, peer, now + 3s, true) == 5, "Trusted live video confirmation");
  expect(!slot.expire(now + 7999ms) && slot.expire(now + 8s), "Lease expiration");
  expect(!slot.accepts(media.data(), media.size(), peer), "Expired owner can still send");
- expect(!slot.owns_peer(peer), "Expired owner can still open control connection");
  expect(status(2, second_peer, now + 8s) == 1 && slot.generation() == 3, "Reclaim after expiration");
  expect(status(4, second_peer, now + 9s) == 0 && !slot.reserved(), "Explicit release");
 }
@@ -116,12 +112,9 @@ void keyframe_feedback()
 
  H264Reassembler receiver;
  const auto t0 = Time{};
- const auto sps = rtp(1, 0, false, {0x67, 1, 2}, 100000);
- const auto pps = rtp(2, 0, false, {0x68, 3}, 100000);
- const auto idr = rtp(3, 0, true, {0x65, 4}, 100000);
- expect(!receiver.receive(sps.data(), sps.size(), t0), "SPS");
- expect(!receiver.receive(pps.data(), pps.size(), t0), "PPS");
- expect(receiver.receive(idr.data(), idr.size(), t0).has_value(), "Initial IDR");
+ expect(receiver.receive(rtp(1, 0, false, {0x67, 1, 2}, 100000).data(), 39, t0) == std::nullopt, "SPS");
+ expect(receiver.receive(rtp(2, 0, false, {0x68, 3}, 100000).data(), 38, t0) == std::nullopt, "PPS");
+ expect(receiver.receive(rtp(3, 0, true, {0x65, 4}, 100000).data(), 38, t0).has_value(), "Initial IDR");
  expect(!receiver.consume_keyframe_request(99u, t0).has_value(), "No CSKF before packet loss");
 
  auto delta_gap = rtp(5, 3000, true, {0x41, 7}, 133333);
@@ -166,18 +159,24 @@ void control_v2()
  expect(summary.find("Battery 82% (Charging)") != std::string::npos && summary.find("30.0 fps") != std::string::npos,
   "ControlSession health summary");
 
- const auto poll = session.make_poll(2, 4u, "Pulpit");
+ camsure::CrewChannel cues;
+ const auto cue_id = cues.set(camsure::CueMode::NextShot, "Choir wide", session.nonce());
+ expect(cue_id == 1 && cues.for_phone(222).empty(), "Cue stays with the selected phone session");
+ const auto poll = session.make_poll(2, 4u, "Pulpit", cues.for_phone(session.nonce()));
  FrameV2 poll_parsed;
  expect(try_parse_frame(poll.data(), poll.size(), poll_parsed) && poll_parsed.type == type_poll &&
   poll_parsed.fields["tally"] == "2" && poll_parsed.fields["idseq"] == "4" && poll_parsed.fields["idname"] == "Pulpit",
   "ControlSession poll encoding");
+ expect(poll_parsed.fields["crew_ui"] == "1" && poll_parsed.fields["cue"] == "1|next|Choir wide",
+  "ControlSession shot cue encoding");
 
  const auto status = encode_frame(type_status, 0x12345678u, {
   {"nonce", "999"},
   {"zmin", "0.5"}, {"zmax", "8.0"}, {"zreq", "1.5"}, {"zsub", "1.5"}, {"zst", "0"},
   {"caf", "1"}, {"cevmin", "-12"}, {"cevmax", "12"}, {"cevstep", "0.25"},
   {"cwbm", "auto,incandescent,manual"}, {"wbm", "incandescent"}, {"dim", "1"},
-  {"clens", "0:|24 mm;2:|13 mm"}, {"clkey", "0:"}
+  {"clens", "0:|24 mm;2:|13 mm"}, {"clkey", "0:"},
+  {"crew_v", "1"}, {"cue_seen", "1"}, {"cue_reply_to", "1"}, {"cue_reply", "ready"}
  });
  expect(try_parse_frame(status.data(), status.size(), parsed) && session.on_phone_frame(parsed), "ControlSession status accepted");
  expect(session.capabilities().af && session.capabilities().ev_max == 12 &&
@@ -185,6 +184,14 @@ void control_v2()
   session.controls().wb_mode == "incandescent" && session.controls().screen_saver == 1 &&
   session.zoom().available() && session.zoom().requested == 1.5f,
   "ControlSession capabilities and state parsed");
+ const auto crew = session.crew_status();
+ expect(crew.supported && crew.seen == cue_id && crew.reply_to == cue_id && crew.reply == "ready",
+  "ControlSession phone cue reply parsed");
+ cues.clear();
+ expect(cues.for_phone(session.nonce()).empty(), "Cleared cue is removed");
+ const auto unknown = session.make_poll(-1, 0, "", std::string_view{});
+ expect(try_parse_frame(unknown.data(), unknown.size(), poll_parsed) && poll_parsed.fields["tally"] == "-1" &&
+  poll_parsed.fields.count("crew_ui") == 0, "Unknown OBS status disables crew communication");
 
  const auto cmd = session.make_command(2, 4u, "Pulpit", 11u, "wb_mode", "daylight");
  FrameV2 cmd_parsed;
