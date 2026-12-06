@@ -520,7 +520,7 @@ private:
   uint32_t sent_identify = 0;
   std::optional<std::string> sent_cue;
   uint32_t control_req_seq = 0;
-  auto close_tcp_client = [&](const char *reason = nullptr) {
+  auto close_tcp_client = [&](const char *reason) {
    if (reason && control_session.active())
     blog(LOG_INFO, "[CamSure] Mac Wi-Fi CSC2 control closed (%s)", reason);
    tcp_client = Socket{};
@@ -567,6 +567,7 @@ private:
    uint64_t obs_origin = 0;
    int64_t pts_origin = 0;
    bool waiting = true;
+   bool live = false;
    auto sync_lease = [&]() {
     if (lease == slot.generation()) return;
     lease = slot.generation();
@@ -633,7 +634,7 @@ private:
     std::lock_guard<std::mutex> lock(mutex);
     presented = last_presented;
    }
-   bool live = lease == slot.generation() && presented != Time{} && now - presented < 2s;
+   live = lease == slot.generation() && presented != Time{} && now - presented < 2s;
    if (descriptors[0].revents & POLLIN) {
     uint8_t data[max_datagram + 1];
     sockaddr_in peer{};
