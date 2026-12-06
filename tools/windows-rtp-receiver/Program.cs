@@ -55,8 +55,8 @@ internal static class Program
         var slot = options.SlotId is null ? null : new WirelessSlot(options.SlotId);
         Console.WriteLine("CamSure Phase 4 RTP/H.264 counter receiver");
         Console.WriteLine($"Listening on {options.BindAddress}:{mediaPort} (IPv4 UDP)");
-        Console.WriteLine($"Effective OS receive buffer: {socket.ReceiveBufferSize} bytes; application access-unit reassembly: 2 MiB / {(options.Usb ? 100 : 500)} ms");
-        Console.WriteLine("Profile: RTP PT=96, H.264 packetization-mode=1, 90 kHz clock, RFC 8285 profile 0xBEDE");
+        Console.WriteLine($"Effective OS receive buffer: {socket.ReceiveBufferSize} bytes; application access-unit reassembly: 4 MiB / {(options.Usb ? 100 : 500)} ms");
+        Console.WriteLine("Profile: RTP PT=96 H.264 / PT=97 HEVC, 90 kHz clock, RFC 8285 profile 0xBEDE");
         Console.WriteLine($"transport={(options.Usb ? "USB_NETWORK" : "LAN")}, adapter={usb?.AdapterName}, adapter-id={usb?.AdapterId}, local={socket.LocalEndPoint}, expected-peer={options.Peer}, effective-receive={socket.ReceiveBufferSize}, effective-send={socket.SendBufferSize}, epoch={DateTime.UtcNow.Ticks}");
         using var discovery = options.Usb ? null : StartDiscoveryAdvertisement(mediaPort,
             options.BindAddress.Equals(IPAddress.Any) ? null : options.BindAddress, options.SlotId, options.SlotName);
@@ -146,7 +146,7 @@ internal static class Program
                     else { if (options.Usb) receiver.ExpireStaleAccessUnit(Stopwatch.GetTimestamp());
                         var completeBefore = receiver.CompletedAccessUnits;
                         reorder.Process(packet, length, Stopwatch.GetTimestamp());
-                        if (length >= 12 && (packet[1] & 0x7f) == 96 && BinaryPrimitives.ReadUInt32BigEndian(packet.AsSpan(8)) == receiver.CurrentSsrc) { videoPeer = ((IPEndPoint)remote).Address; videoRemote = remote; }
+                        if (length >= 12 && (packet[1] & 0x7f) is 96 or 97 && BinaryPrimitives.ReadUInt32BigEndian(packet.AsSpan(8)) == receiver.CurrentSsrc) { videoPeer = ((IPEndPoint)remote).Address; videoRemote = remote; }
                         if (zoom is not null && receiver.CompletedAccessUnits != completeBefore && receiver.CurrentSsrc is uint stream && videoPeer is not null &&
                             (zoomEpoch != receiver.CurrentSession || Stopwatch.GetElapsedTime(lastZoomObservation).TotalMilliseconds >= 200)) {
                             zoom.ObserveVideo(videoPeer, stream, receiver.CurrentSession);
@@ -331,9 +331,10 @@ internal sealed class RtpH264Receiver
 {
     public const int MaxDatagramBytes = 65_507;
     private const int MaxAcceptedDatagramBytes = 1_200;
-    private const int MaxAccessUnitBytes = 2 * 1024 * 1024;
+    private const int MaxAccessUnitBytes = 4 * 1024 * 1024;
     private readonly int MaxAccessUnitAgeMs;
-    private const int PayloadType = 96;
+    private const int PayloadTypeH264 = 96;
+    private const int PayloadTypeHevc = 97;
     private const int H264ClockHz = 90_000;
     private const int ExtensionProfileOneByte = 0xbede;
     private const int NalFuA = 28;
@@ -341,6 +342,11 @@ internal sealed class RtpH264Receiver
     private const int NalIdr = 5;
     private const int NalSps = 7;
     private const int NalPps = 8;
+    private const int HevcNalVps = 32;
+    private const int HevcNalSps = 33;
+    private const int HevcNalPps = 34;
+    private const int HevcNalAp = 48;
+    private const int HevcNalFu = 49;
     private const int ExtensionFlagKeyFrame = 0x01;
     private const int ExtensionFlagCodecConfig = 0x02;
 
@@ -353,7 +359,9 @@ internal sealed class RtpH264Receiver
     private readonly bool _usbEpoch;
     private readonly HashSet<uint> _retiredStreams = [];
     private long _retiredPackets;
-    private byte[] _sps = [], _pps = [];
+    private VideoCodec? _streamCodec;
+    private VideoCodec _accessUnitCodec = VideoCodec.H264;
+    private byte[] _vps = [], _sps = [], _pps = [];
     public RtpH264Receiver(IEncodedVideoSink? sink = null, int maxAccessUnitAgeMs = 500, bool usbEpoch = false) {
         _sink = sink; MaxAccessUnitAgeMs = maxAccessUnitAgeMs; _usbEpoch = usbEpoch;
         if (usbEpoch) _session = (ulong)DateTime.UtcNow.Ticks;
@@ -398,6 +406,7 @@ internal sealed class RtpH264Receiver
     private byte? _accessUnitExtensionFlags;
     private long _accessUnitStartedAtTicks;
     private bool _accessUnitHasIdr;
+    private bool _accessUnitHasVps;
     private bool _accessUnitHasSps;
     private bool _accessUnitHasPps;
     private long? _lastCompletedPtsUs;
@@ -428,7 +437,10 @@ internal sealed class RtpH264Receiver
 
         var marker = (packet[1] & 0x80) != 0;
         var payloadType = packet[1] & 0x7f;
-        if (payloadType != PayloadType)
+        VideoCodec codec;
+        if (payloadType == PayloadTypeH264) codec = VideoCodec.H264;
+        else if (payloadType == PayloadTypeHevc) codec = VideoCodec.Hevc;
+        else
         {
             _wrongPayloadType++;
             return;
@@ -438,14 +450,15 @@ internal sealed class RtpH264Receiver
         var rtpTimestamp = BinaryPrimitives.ReadUInt32BigEndian(packet.AsSpan(4, 4));
         var ssrc = BinaryPrimitives.ReadUInt32BigEndian(packet.AsSpan(8, 4));
         if (_usbEpoch && _retiredStreams.Contains(ssrc)) { _retiredPackets++; return; }
-        if (_ssrc is not null && _ssrc != ssrc) {
-            if (_usbEpoch) {
+        if (_ssrc is not null && (_ssrc != ssrc || (_streamCodec is not null && _streamCodec != codec))) {
+            if (_usbEpoch && _ssrc != ssrc) {
                 if (_retiredStreams.Count >= 64) throw new InvalidOperationException("USB epoch restart limit reached; restart receiver.");
                 _retiredStreams.Add(_ssrc.Value);
             }
             StartNewStream();
         }
         _ssrc = ssrc;
+        _streamCodec = codec;
 
         var headerLength = 12 + (packet[0] & 0x0f) * 4;
         if (headerLength > length)
@@ -522,18 +535,18 @@ internal sealed class RtpH264Receiver
         if (sourcePtsUs is not null) ValidateTimestampMap(rtpTimestamp, sourcePtsUs.Value);
         if (!_accessUnitActive)
         {
-            StartAccessUnit(rtpTimestamp, sourcePtsUs, codecFlags, unitFlags, nowTicks);
+            StartAccessUnit(rtpTimestamp, sourcePtsUs, codecFlags, unitFlags, nowTicks, codec);
             if (sequenceGapDetected) _accessUnitIncomplete = true;
         }
         else if (_accessUnitRtpTimestamp != rtpTimestamp)
         {
             FinishAccessUnit(marker: false);
-            StartAccessUnit(rtpTimestamp, sourcePtsUs, codecFlags, unitFlags, nowTicks);
+            StartAccessUnit(rtpTimestamp, sourcePtsUs, codecFlags, unitFlags, nowTicks, codec);
             if (sequenceGapDetected) _accessUnitIncomplete = true;
         }
         else
         {
-            if (sourcePtsUs != _accessUnitSourcePtsUs || codecFlags != _accessUnitCodecFlags || unitFlags != _accessUnitExtensionFlags)
+            if (sourcePtsUs != _accessUnitSourcePtsUs || codecFlags != _accessUnitCodecFlags || unitFlags != _accessUnitExtensionFlags || _accessUnitCodec != codec)
             {
                 _malformedPackets++;
                 _accessUnitIncomplete = true;
@@ -541,7 +554,8 @@ internal sealed class RtpH264Receiver
         }
 
         var payload = packet.AsSpan(headerLength, payloadEnd - headerLength);
-        ConsumeH264Payload(payload);
+        if (codec == VideoCodec.Hevc) ConsumeHevcPayload(payload);
+        else ConsumeH264Payload(payload);
         if (marker) FinishAccessUnit(marker: true);
         UpdateHighWater(nowTicks);
     }
@@ -660,6 +674,145 @@ internal sealed class RtpH264Receiver
 
         _unsupportedPayloads++;
         _accessUnitIncomplete = true;
+    }
+
+    private void ConsumeHevcPayload(ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length < 2 || (payload[0] & 0x80) != 0)
+        {
+            _malformedPackets++;
+            _accessUnitIncomplete = true;
+            _fuActive = false;
+            return;
+        }
+        var type = (payload[0] >> 1) & 0x3f;
+        if (type <= 47)
+        {
+            if (_fuActive)
+            {
+                _malformedFuA++;
+                _accessUnitIncomplete = true;
+                _fuActive = false;
+            }
+            AddHevcNal(payload);
+            return;
+        }
+        if (type == HevcNalAp)
+        {
+            ConsumeHevcAp(payload);
+            return;
+        }
+        if (type == HevcNalFu)
+        {
+            ConsumeHevcFu(payload);
+            return;
+        }
+        _unsupportedPayloads++;
+        _accessUnitIncomplete = true;
+    }
+
+    private void ConsumeHevcAp(ReadOnlySpan<byte> payload)
+    {
+        if (_fuActive)
+        {
+            _malformedFuA++;
+            _accessUnitIncomplete = true;
+            _fuActive = false;
+        }
+        var offset = 2;
+        while (offset + 2 <= payload.Length)
+        {
+            var nalLength = BinaryPrimitives.ReadUInt16BigEndian(payload.Slice(offset, 2));
+            offset += 2;
+            if (nalLength < 2 || offset + nalLength > payload.Length)
+            {
+                _malformedPackets++;
+                _accessUnitIncomplete = true;
+                return;
+            }
+            AddHevcNal(payload.Slice(offset, nalLength));
+            offset += nalLength;
+        }
+        if (offset != payload.Length)
+        {
+            _malformedPackets++;
+            _accessUnitIncomplete = true;
+        }
+    }
+
+    private void ConsumeHevcFu(ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length < 4 || (payload[0] & 0x80) != 0)
+        {
+            _malformedFuA++;
+            _accessUnitIncomplete = true;
+            _fuActive = false;
+            return;
+        }
+        var b0 = payload[0];
+        var b1 = payload[1];
+        var fuHeader = payload[2];
+        var start = (fuHeader & 0x80) != 0;
+        var end = (fuHeader & 0x40) != 0;
+        var nalType = fuHeader & 0x3f;
+        if ((start && end) || nalType >= 48)
+        {
+            _malformedFuA++;
+            _accessUnitIncomplete = true;
+            _fuActive = false;
+            return;
+        }
+        if (start)
+        {
+            if (_fuActive)
+            {
+                _malformedFuA++;
+                _accessUnitIncomplete = true;
+            }
+            _fuActive = true;
+            AppendStartCode();
+            Span<byte> reconstructedHeader = stackalloc byte[2];
+            reconstructedHeader[0] = (byte)((b0 & 0x81) | (nalType << 1));
+            reconstructedHeader[1] = b1;
+            AppendBytes(reconstructedHeader);
+            TrackHevcNalType(nalType);
+        }
+        else if (!_fuActive)
+        {
+            _malformedFuA++;
+            _accessUnitIncomplete = true;
+            return;
+        }
+        AppendBytes(payload[3..]);
+        if (end) _fuActive = false;
+    }
+
+    private void AddHevcNal(ReadOnlySpan<byte> nal)
+    {
+        if (nal.Length < 2 || (nal[0] & 0x80) != 0)
+        {
+            _malformedPackets++;
+            _accessUnitIncomplete = true;
+            return;
+        }
+        var type = (nal[0] >> 1) & 0x3f;
+        if (type >= 48)
+        {
+            _malformedPackets++;
+            _accessUnitIncomplete = true;
+            return;
+        }
+        AppendStartCode();
+        AppendBytes(nal);
+        TrackHevcNalType(type);
+    }
+
+    private void TrackHevcNalType(int type)
+    {
+        if (type is >= 16 and <= 21) _accessUnitHasIdr = true;
+        if (type == HevcNalVps) _accessUnitHasVps = true;
+        if (type == HevcNalSps) _accessUnitHasSps = true;
+        if (type == HevcNalPps) _accessUnitHasPps = true;
     }
 
     private void ConsumeStapA(ReadOnlySpan<byte> payload)
@@ -783,7 +936,8 @@ internal sealed class RtpH264Receiver
         long? sourcePtsUs,
         uint? codecFlags,
         byte? unitFlags,
-        long nowTicks)
+        long nowTicks,
+        VideoCodec codec)
     {
         _accessUnitActive = true;
         _accessUnitIncomplete = false;
@@ -795,7 +949,9 @@ internal sealed class RtpH264Receiver
         _accessUnitCodecFlags = codecFlags;
         _accessUnitExtensionFlags = unitFlags;
         _accessUnitStartedAtTicks = nowTicks;
+        _accessUnitCodec = codec;
         _accessUnitHasIdr = false;
+        _accessUnitHasVps = false;
         _accessUnitHasSps = false;
         _accessUnitHasPps = false;
     }
@@ -811,8 +967,11 @@ internal sealed class RtpH264Receiver
             if (_accessUnitHasIdr) { _completeKeyframes++; _keyframeFeedback.NoteKeyframe(); }
             var configExtension = _accessUnitExtensionFlags is not null &&
                 (_accessUnitExtensionFlags.Value & ExtensionFlagCodecConfig) != 0;
-            if (configExtension && _accessUnitHasSps && _accessUnitHasPps) _accessUnitsWithCodecConfig++;
-            if (!_accessUnitHasSps || !_accessUnitHasPps) _accessUnitsMissingSpsPps++;
+            var hasConfig = _accessUnitCodec == VideoCodec.Hevc
+                ? (_accessUnitHasVps && _accessUnitHasSps && _accessUnitHasPps)
+                : (_accessUnitHasSps && _accessUnitHasPps);
+            if (configExtension && hasConfig) _accessUnitsWithCodecConfig++;
+            if (!hasConfig) _accessUnitsMissingSpsPps++;
             var keyframeExtension = _accessUnitExtensionFlags is not null &&
                 (_accessUnitExtensionFlags.Value & ExtensionFlagKeyFrame) != 0;
             if (keyframeExtension != _accessUnitHasIdr) _keyframeFlagMismatches++;
@@ -839,28 +998,46 @@ internal sealed class RtpH264Receiver
 
     private void PublishAccessUnit()
     {
-        // Reassembly writes four-byte start codes, including reconstructed FU-A NALs.
+        // Reassembly writes four-byte start codes, including reconstructed FU/FU-A NALs.
         for (var start = 0; start + 4 < _accessUnitLength;)
         {
             var end = start + 4;
             while (end + 3 < _accessUnitLength && !(_buffer[end] == 0 && _buffer[end + 1] == 0 && _buffer[end + 2] == 0 && _buffer[end + 3] == 1)) end++;
             if (end + 3 >= _accessUnitLength) end = _accessUnitLength;
-            var type = _buffer[start + 4] & 31;
-            if (type is NalSps or NalPps)
+            if (_accessUnitCodec == VideoCodec.Hevc)
             {
-                var config = _buffer.AsSpan(start, end - start).ToArray();
-                var previous = type == NalSps ? _sps : _pps;
-                if (!previous.AsSpan().SequenceEqual(config)) _discontinuity = true;
-                if (type == NalSps) _sps = config; else _pps = config;
+                var type = (_buffer[start + 4] >> 1) & 0x3f;
+                if (type is HevcNalVps or HevcNalSps or HevcNalPps)
+                {
+                    var config = _buffer.AsSpan(start, end - start).ToArray();
+                    var previous = type == HevcNalVps ? _vps : type == HevcNalSps ? _sps : _pps;
+                    if (!previous.AsSpan().SequenceEqual(config)) _discontinuity = true;
+                    if (type == HevcNalVps) _vps = config;
+                    else if (type == HevcNalSps) _sps = config;
+                    else _pps = config;
+                }
+            }
+            else
+            {
+                var type = _buffer[start + 4] & 31;
+                if (type is NalSps or NalPps)
+                {
+                    var config = _buffer.AsSpan(start, end - start).ToArray();
+                    var previous = type == NalSps ? _sps : _pps;
+                    if (!previous.AsSpan().SequenceEqual(config)) _discontinuity = true;
+                    if (type == NalSps) _sps = config; else _pps = config;
+                }
             }
             start = end;
         }
         if (_accessUnitSourcePtsUs is not long pts || pts < 0 ||
             (_lastCompletedPtsUs is long last && pts <= last))
         { _discontinuity = true; return; }
-        var configuration = _sps.Length > 0 && _pps.Length > 0 ? _sps.Concat(_pps).ToArray() : [];
+        var configuration = _accessUnitCodec == VideoCodec.Hevc
+            ? (_vps.Length > 0 && _sps.Length > 0 && _pps.Length > 0 ? [.. _vps, .. _sps, .. _pps] : Array.Empty<byte>())
+            : (_sps.Length > 0 && _pps.Length > 0 ? [.. _sps, .. _pps] : Array.Empty<byte>());
         _sink?.Submit(new EncodedVideoAccessUnit(_session, _buffer.AsSpan(0, _accessUnitLength).ToArray(),
-            pts, _accessUnitHasIdr, configuration, _discontinuity, Stopwatch.GetTimestamp()));
+            pts, _accessUnitHasIdr, configuration, _discontinuity, Stopwatch.GetTimestamp(), _accessUnitCodec));
         _discontinuity = false;
     }
 
@@ -868,7 +1045,7 @@ internal sealed class RtpH264Receiver
     {
         if (_accessUnitActive) FinishAccessUnit(marker: false);
         _streamRestarts++;
-        _session++; _discontinuity = true; _sps = []; _pps = [];
+        _session++; _discontinuity = true; _streamCodec = null; _vps = []; _sps = []; _pps = [];
         _lastSequence = null;
         _hasRtpPtsOrigin = false;
         _lastCompletedPtsUs = null;

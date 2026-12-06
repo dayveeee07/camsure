@@ -59,7 +59,7 @@ internal sealed class WirelessSlot(string id)
             return data.Length >= 12 && BinaryPrimitives.ReadUInt32LittleEndian(data[8..]) == ssrc;
         if (data.Length >= 4 && data[..4].SequenceEqual("CSAO"u8))
             return data.Length >= 40 && BinaryPrimitives.ReadUInt32LittleEndian(data[8..]) == ssrc;
-        return data.Length >= 12 && (data[0] >> 6) == 2 && (data[1] & 0x7f) == 96 &&
+        return data.Length >= 12 && (data[0] >> 6) == 2 && (data[1] & 0x7f) is 96 or 97 &&
             BinaryPrimitives.ReadUInt32BigEndian(data[8..]) == ssrc;
     }
 

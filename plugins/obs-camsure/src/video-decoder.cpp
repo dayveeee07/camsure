@@ -20,10 +20,11 @@ static bool force_software_env() {
 static void check(int result) {
  if (result < 0) { char error[AV_ERROR_MAX_STRING_SIZE]{}; av_strerror(result, error, sizeof(error)); throw std::runtime_error(error); }
 }
-class H264Decoder final : public VideoDecoder {
+class FfmpegVideoDecoder final : public VideoDecoder {
  AVCodecContext *context = nullptr;
  AVBufferRef *hardware_device = nullptr;
  uint64_t session = 0;
+ VideoCodec active_codec = VideoCodec::H264;
  std::vector<uint8_t> configuration;
  bool hardware_disabled = false, hardware_used = false;
  unsigned consecutive_hw_errors = 0;
@@ -34,7 +35,7 @@ class H264Decoder final : public VideoDecoder {
   ++count; total += elapsed; maximum = std::max(maximum, elapsed);
  }
  static AVPixelFormat choose_format(AVCodecContext *ctx, const AVPixelFormat *formats) {
-  auto *self = static_cast<H264Decoder *>(ctx->opaque);
+  auto *self = static_cast<FfmpegVideoDecoder *>(ctx->opaque);
   self->hardware_used = false;
   if (!self->hardware_disabled && !force_software_env()) {
    for (const auto *p = formats; *p != AV_PIX_FMT_NONE; ++p) {
@@ -49,12 +50,15 @@ class H264Decoder final : public VideoDecoder {
     }
    }
   }
-  for (const auto *p = formats; *p != AV_PIX_FMT_NONE; ++p) if (*p == AV_PIX_FMT_YUV420P) return *p;
+  for (const auto *p = formats; *p != AV_PIX_FMT_NONE; ++p) {
+   if (*p == AV_PIX_FMT_P010LE || *p == AV_PIX_FMT_YUV420P10LE || *p == AV_PIX_FMT_NV12 || *p == AV_PIX_FMT_YUV420P)
+    return *p;
+  }
   return AV_PIX_FMT_NONE;
  }
- void initialize() {
-  const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
-  if (!codec) throw std::runtime_error("H.264 decoder unavailable");
+ void initialize(VideoCodec codec_id) {
+  const AVCodec *codec = avcodec_find_decoder(codec_id == VideoCodec::HEVC ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
+  if (!codec) throw std::runtime_error(codec_id == VideoCodec::HEVC ? "HEVC decoder unavailable" : "H.264 decoder unavailable");
   context = avcodec_alloc_context3(codec);
   if (!context) throw std::bad_alloc();
   context->pkt_timebase = AVRational{1, 1000000};
@@ -65,6 +69,7 @@ class H264Decoder final : public VideoDecoder {
   context->max_pixels = 3840LL * 2160;
   context->opaque = this;
   context->get_format = choose_format;
+  active_codec = codec_id;
   check(avcodec_open2(context, codec, nullptr));
  }
  void drain(const Output &output) {
@@ -93,17 +98,32 @@ class H264Decoder final : public VideoDecoder {
     av_frame_move_ref(frame.get(), cpu.get());
    }
    if (frame->flags & AV_FRAME_FLAG_CORRUPT || frame->decode_error_flags) throw std::runtime_error("Corrupt decoded frame");
-   const bool nv12 = frame->format == AV_PIX_FMT_NV12;
-   if ((!nv12 && frame->format != AV_PIX_FMT_YUV420P) || frame->width <= 0 || frame->height <= 0 || frame->width > 3840 || frame->height > 2160 || ((frame->width | frame->height) & 1))
-    throw std::runtime_error("Unsupported decoder pixel format/dimensions (8-bit NV12/I420 through 3840x2160 required)");
+   PixelFormat out_fmt = PixelFormat::I420;
+   bool two_plane = false;
+   int min_stride0 = frame->width;
+   int min_stride_uv = frame->width / 2;
+   switch (frame->format) {
+   case AV_PIX_FMT_NV12:
+    out_fmt = PixelFormat::NV12; two_plane = true; min_stride0 = frame->width; min_stride_uv = frame->width; break;
+   case AV_PIX_FMT_YUV420P:
+    out_fmt = PixelFormat::I420; two_plane = false; min_stride0 = frame->width; min_stride_uv = frame->width / 2; break;
+   case AV_PIX_FMT_P010LE:
+    out_fmt = PixelFormat::P010; two_plane = true; min_stride0 = frame->width * 2; min_stride_uv = frame->width * 2; break;
+   case AV_PIX_FMT_YUV420P10LE:
+    out_fmt = PixelFormat::I010; two_plane = false; min_stride0 = frame->width * 2; min_stride_uv = frame->width; break;
+   default:
+    throw std::runtime_error("Unsupported decoder pixel format (NV12/I420/P010/I010 required)");
+   }
+   if (frame->width <= 0 || frame->height <= 0 || frame->width > 3840 || frame->height > 2160 || ((frame->width | frame->height) & 1))
+    throw std::runtime_error("Unsupported decoder dimensions (even dimensions up to 3840x2160 required)");
    if (frame->pts == AV_NOPTS_VALUE) throw std::runtime_error("Decoder output has no source PTS");
-   if (nv12) {
-    if (!frame->data[0] || !frame->data[1] || frame->linesize[0] < frame->width || frame->linesize[1] < frame->width)
-     throw std::runtime_error("Invalid decoded NV12 plane stride");
+   if (two_plane) {
+    if (!frame->data[0] || !frame->data[1] || frame->linesize[0] < min_stride0 || frame->linesize[1] < min_stride_uv)
+     throw std::runtime_error("Invalid decoded 2-plane stride");
    } else {
     if (!frame->data[0] || !frame->data[1] || !frame->data[2] ||
-        frame->linesize[0] < frame->width || frame->linesize[1] < frame->width / 2 || frame->linesize[2] < frame->width / 2)
-     throw std::runtime_error("Invalid decoded I420 plane stride");
+        frame->linesize[0] < min_stride0 || frame->linesize[1] < min_stride_uv || frame->linesize[2] < min_stride_uv)
+     throw std::runtime_error("Invalid decoded 3-plane stride");
    }
    const auto conversion_start = Clock::now();
    std::shared_ptr<AVFrame> owned(av_frame_alloc(), release);
@@ -113,15 +133,24 @@ class H264Decoder final : public VideoDecoder {
    decoded.width = static_cast<uint32_t>(owned->width);
    decoded.height = static_cast<uint32_t>(owned->height);
    decoded.presentation_time_us = owned->pts;
-   decoded.format = nv12 ? PixelFormat::NV12 : PixelFormat::I420;
+   decoded.format = out_fmt;
    decoded.full_range = owned->color_range == AVCOL_RANGE_JPEG;
-   decoded.bt601 = owned->colorspace == AVCOL_SPC_SMPTE170M || owned->colorspace == AVCOL_SPC_BT470BG;
+   if (owned->color_trc == AVCOL_TRC_ARIB_STD_B67) {
+    decoded.color_space = VideoColorSpace::BT2020_HLG;
+   } else if (owned->color_trc == AVCOL_TRC_SMPTE2084) {
+    decoded.color_space = VideoColorSpace::BT2020_PQ;
+   } else if (owned->colorspace == AVCOL_SPC_SMPTE170M || owned->colorspace == AVCOL_SPC_BT470BG) {
+    decoded.color_space = VideoColorSpace::BT601;
+   } else {
+    decoded.color_space = VideoColorSpace::BT709;
+   }
+   decoded.bt601 = (decoded.color_space == VideoColorSpace::BT601);
    decoded.data[0] = owned->data[0];
    decoded.data[1] = owned->data[1];
-   decoded.data[2] = nv12 ? nullptr : owned->data[2];
+   decoded.data[2] = two_plane ? nullptr : owned->data[2];
    decoded.linesize[0] = static_cast<uint32_t>(owned->linesize[0]);
    decoded.linesize[1] = static_cast<uint32_t>(owned->linesize[1]);
-   decoded.linesize[2] = nv12 ? 0u : static_cast<uint32_t>(owned->linesize[2]);
+   decoded.linesize[2] = two_plane ? 0u : static_cast<uint32_t>(owned->linesize[2]);
    decoded.owner = std::move(owned);
    record(conversion_start, measurements.conversion_count, measurements.conversion_total_ms, measurements.conversion_max_ms);
    consecutive_hw_errors = 0;
@@ -131,7 +160,7 @@ class H264Decoder final : public VideoDecoder {
   throw std::runtime_error("Decoder exceeded bounded output drain");
  }
 public:
- ~H264Decoder() override { reset(); av_buffer_unref(&hardware_device); }
+ ~FfmpegVideoDecoder() override { reset(); av_buffer_unref(&hardware_device); }
  Timing timing() const override { return measurements; }
  const char *backend() const override { return hardware_used ? "D3D11VA" : (hardware_disabled ? "software-fallback" : "software"); }
  void reset() override { avcodec_free_context(&context); configuration.clear(); }
@@ -150,12 +179,12 @@ public:
   }
  }
  void submit_impl(const EncodedVideoAccessUnit &unit, const Output &output) {
-  if (unit.codec != VideoCodec::H264 || unit.presentation_time_us < 0 || unit.annex_b.empty() || unit.annex_b.size() > 2 * 1024 * 1024 || unit.codec_configuration.size() > 65536)
+  if ((unit.codec != VideoCodec::H264 && unit.codec != VideoCodec::HEVC) || unit.presentation_time_us < 0 || unit.annex_b.empty() || unit.annex_b.size() > 4 * 1024 * 1024 || unit.codec_configuration.size() > 65536)
    throw std::runtime_error("Invalid encoded AU");
-  if (unit.discontinuity || session != unit.session_id || (!unit.codec_configuration.empty() && configuration != unit.codec_configuration)) reset();
+  if (unit.discontinuity || session != unit.session_id || (context && active_codec != unit.codec) || (!unit.codec_configuration.empty() && configuration != unit.codec_configuration)) reset();
   if (!context) {
    if (!unit.keyframe || unit.codec_configuration.empty()) return;
-   initialize(); session = unit.session_id; configuration = unit.codec_configuration;
+   initialize(unit.codec); session = unit.session_id; configuration = unit.codec_configuration;
   }
   auto release = [](AVPacket *packet) { av_packet_free(&packet); };
   std::unique_ptr<AVPacket, decltype(release)> packet(av_packet_alloc(), release);
@@ -177,5 +206,6 @@ public:
   check(result); drain(output);
  }
 };
-std::unique_ptr<VideoDecoder> make_h264_decoder() { return std::make_unique<H264Decoder>(); }
+std::unique_ptr<VideoDecoder> make_video_decoder() { return std::make_unique<FfmpegVideoDecoder>(); }
+std::unique_ptr<VideoDecoder> make_h264_decoder() { return make_video_decoder(); }
 }

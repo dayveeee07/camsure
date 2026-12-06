@@ -13,6 +13,14 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.concurrent.Executor
 
+internal fun rankLanTransport(isEthernet: Boolean, isWifi: Boolean, isVpn: Boolean): Int =
+    when {
+        isVpn -> Int.MAX_VALUE
+        isEthernet -> 0
+        isWifi -> 1
+        else -> Int.MAX_VALUE
+    }
+
 data class DiscoveredReceiver(
     val serviceName: String,
     val address: Inet4Address,
@@ -22,7 +30,8 @@ data class DiscoveredReceiver(
     val pcName: String = "",
     val availability: Int? = null,
     val network: android.net.Network? = null,
-    val supportsOpus: Boolean = false
+    val supportsOpus: Boolean = false,
+    val supportsHevc: Boolean = false
 ) {
     val endpoint: FixedReceiverEndpoint
         get() = FixedReceiverEndpoint(address, port, network)
@@ -236,8 +245,9 @@ class NsdReceiverDiscovery(
         fun attribute(key: String): String = serviceInfo.attributes[key]?.toString(Charsets.UTF_8).orEmpty().take(192)
         val slotId = attribute("id").takeIf { attribute("slot") == "1" && WirelessSlotProtocol.validId(it) }
         val supportsOpus = attribute("audio").split(',').any { it.trim().equals("opus", ignoreCase = true) }
+        val supportsHevc = attribute("video").split(',').any { it.trim().equals("hevc", ignoreCase = true) }
         if (slotId == null) {
-            resolved[name] = DiscoveredReceiver(name, address, port, supportsOpus = supportsOpus)
+            resolved[name] = DiscoveredReceiver(name, address, port, supportsOpus = supportsOpus, supportsHevc = supportsHevc)
             publish("Camera slots update automatically.")
             return
         }
@@ -252,13 +262,16 @@ class NsdReceiverDiscovery(
                 var selected: Inet4Address = address
                 var status: Int? = null
                 var selectedNetwork: android.net.Network? = null
-                for (candidate in candidates) {
+                val routedCandidates = candidates.mapNotNull { candidate ->
+                    val net = try { localNetworkWithRank(candidate) } catch (_: Exception) { null }
+                    net?.let { Triple(candidate, it.first, it.second) }
+                }.sortedBy { it.third }
+                for ((candidate, network, _) in routedCandidates) {
                     if (!isRunning || Thread.currentThread().isInterrupted) break
-                    val network = try { localNetwork(candidate) } catch (_: Exception) { null } ?: continue
                     val response = WirelessSlotLease.probe(FixedReceiverEndpoint(candidate, port, network), slotId)
                     if (response != null) { selected = candidate; selectedNetwork = network; status = response; break }
                 }
-                val receiver = DiscoveredReceiver(name, selected, port, slotId, attribute("name").ifBlank { "Camera" }, attribute("pc"), status, selectedNetwork, supportsOpus)
+                val receiver = DiscoveredReceiver(name, selected, port, slotId, attribute("name").ifBlank { "Camera" }, attribute("pc"), status, selectedNetwork, supportsOpus, supportsHevc)
                 mainHandler.post {
                     probing.remove(name)
                     if (isRunning && name in foundServices && serviceDetails[name] === serviceInfo) {
@@ -271,14 +284,21 @@ class NsdReceiverDiscovery(
     }
 
     @Suppress("DEPRECATION")
-    private fun localNetwork(address: InetAddress): android.net.Network? {
+    private fun localNetworkWithRank(address: InetAddress): Pair<android.net.Network, Int>? {
         val manager = appContext.getSystemService(android.net.ConnectivityManager::class.java)
-        return manager.allNetworks.firstOrNull { network ->
-            val capabilities = manager.getNetworkCapabilities(network)
-            capabilities != null && !capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) &&
-                (capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) || capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)) &&
-                manager.getLinkProperties(network)?.routes?.any { it.gateway?.isAnyLocalAddress != false && it.destination.contains(address) } == true
-        }
+        return manager.allNetworks.mapNotNull { network ->
+            val capabilities = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
+            val rank = rankLanTransport(
+                isEthernet = capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET),
+                isWifi = capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI),
+                isVpn = capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)
+            )
+            if (rank == Int.MAX_VALUE) return@mapNotNull null
+            val routed = manager.getLinkProperties(network)?.routes?.any {
+                it.gateway?.isAnyLocalAddress != false && it.destination.contains(address)
+            } == true
+            if (routed) network to rank else null
+        }.minByOrNull { it.second }
     }
 
     private fun removeService(name: String) {

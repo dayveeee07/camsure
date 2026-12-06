@@ -44,7 +44,7 @@ OBS_DECLARE_MODULE()
 
 MODULE_EXPORT const char *obs_module_description(void)
 {
- return "CamSure wireless H.264 camera sources for macOS";
+ return "CamSure wireless H.264/HEVC camera sources for macOS";
 }
 
 namespace {
@@ -72,11 +72,16 @@ public:
   if (session) VTDecompressionSessionInvalidate(session.get());
   session.reset();
   format.reset();
+  vps.clear();
+  sps.clear();
+  pps.clear();
  }
 
  Image decode(const AccessUnit &unit)
  {
-  if (unit.keyframe && (!session || unit.discontinuity || unit.sps != sps || unit.pps != pps))
+  if (unit.keyframe && (!session || unit.discontinuity || active_codec != unit.codec ||
+                        (unit.codec == VideoCodec::HEVC && unit.vps != vps) ||
+                        unit.sps != sps || unit.pps != pps))
    configure(unit);
   if (!session) return {};
 
@@ -127,17 +132,40 @@ private:
  void configure(const AccessUnit &unit)
  {
   reset();
-  const uint8_t *sets[]{unit.sps.data(), unit.pps.data()};
-  const size_t lengths[]{unit.sps.size(), unit.pps.size()};
   CMFormatDescriptionRef format_ref = nullptr;
-  check_status(CMVideoFormatDescriptionCreateFromH264ParameterSets(kCFAllocatorDefault,
-   2, sets, lengths, 4, &format_ref), "H.264 format");
+  if (unit.codec == VideoCodec::HEVC) {
+   const uint8_t *sets[]{unit.vps.data(), unit.sps.data(), unit.pps.data()};
+   const size_t lengths[]{unit.vps.size(), unit.sps.size(), unit.pps.size()};
+   check_status(CMVideoFormatDescriptionCreateFromHEVCParameterSets(kCFAllocatorDefault,
+    3, sets, lengths, 4, nullptr, &format_ref), "HEVC format");
+  } else {
+   const uint8_t *sets[]{unit.sps.data(), unit.pps.data()};
+   const size_t lengths[]{unit.sps.size(), unit.pps.size()};
+   check_status(CMVideoFormatDescriptionCreateFromH264ParameterSets(kCFAllocatorDefault,
+    2, sets, lengths, 4, &format_ref), "H.264 format");
+  }
   format.reset(format_ref);
   const auto dimensions = CMVideoFormatDescriptionGetDimensions(format.get());
   if (dimensions.width < 2 || dimensions.height < 2 || dimensions.width > 4096 || dimensions.height > 4096)
-   throw std::runtime_error("Unsupported H.264 dimensions");
+   throw std::runtime_error("Unsupported video dimensions");
 
-  const int32_t pixel_format = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+  bool is_hdr_10bit = false;
+  if (const auto bits = static_cast<CFNumberRef>(CMFormatDescriptionGetExtension(
+       format.get(), kCMFormatDescriptionExtension_BitsPerComponent))) {
+   int32_t bpc = 8;
+   if (CFNumberGetValue(bits, kCFNumberSInt32Type, &bpc) && bpc > 8) is_hdr_10bit = true;
+  }
+  if (!is_hdr_10bit) {
+   if (const auto tf = static_cast<CFStringRef>(CMFormatDescriptionGetExtension(
+        format.get(), kCMFormatDescriptionExtension_TransferFunction))) {
+    if (CFEqual(tf, kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG) ||
+        CFEqual(tf, kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ))
+     is_hdr_10bit = true;
+   }
+  }
+  const int32_t pixel_format = is_hdr_10bit
+   ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+   : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
   CFPtr<CFNumberRef> pixel(CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pixel_format));
   if (!pixel) throw std::runtime_error("Could not allocate video format");
   const void *keys[]{kCVPixelBufferPixelFormatTypeKey};
@@ -151,13 +179,16 @@ private:
    &callback, &session_ref), "VideoToolbox session");
   session.reset(session_ref);
   VTSessionSetProperty(session.get(), kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
+  active_codec = unit.codec;
+  vps = unit.vps;
   sps = unit.sps;
   pps = unit.pps;
  }
 
+ VideoCodec active_codec = VideoCodec::H264;
  CFPtr<CMVideoFormatDescriptionRef> format;
  CFPtr<VTDecompressionSessionRef> session;
- std::vector<uint8_t> sps, pps;
+ std::vector<uint8_t> vps, sps, pps;
 };
 
 struct Socket {
@@ -205,6 +236,7 @@ struct Advertisement {
   } txt;
   txt.set("version", "1");
   txt.set("protocol", "rtp-h264");
+  txt.set("video", "hevc,h264");
   txt.set("transport", "udp");
   txt.set("slot", "1");
   txt.set("id", id);
@@ -573,13 +605,16 @@ public:
    clear = std::exchange(clear_output, false);
    pending = std::move(latest);
   }
-  if (clear) obs_source_output_video(source, nullptr);
+  if (clear) obs_source_output_video2(source, nullptr);
   if (!pending.image || Clock::now() - pending.available >= 100ms) return;
   auto *image = pending.image.get();
   if (CVPixelBufferGetPlaneCount(image) != 2 ||
       CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return;
-  obs_source_frame frame{};
-  frame.format = VIDEO_FORMAT_NV12;
+  obs_source_frame2 frame{};
+  const OSType cv_fmt = CVPixelBufferGetPixelFormatType(image);
+  const bool is_p010 = cv_fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
+   cv_fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange;
+  frame.format = is_p010 ? VIDEO_FORMAT_P010 : VIDEO_FORMAT_NV12;
   frame.width = uint32_t(CVPixelBufferGetWidth(image));
   frame.height = uint32_t(CVPixelBufferGetHeight(image));
   for (size_t plane = 0; plane < 2; ++plane) {
@@ -587,14 +622,30 @@ public:
    frame.linesize[plane] = uint32_t(CVPixelBufferGetBytesPerRowOfPlane(image, plane));
   }
   frame.timestamp = pending.timestamp;
-  const auto matrix = CVBufferCopyAttachment(image, kCVImageBufferYCbCrMatrixKey, nullptr);
+  const auto matrix = static_cast<CFStringRef>(CVBufferCopyAttachment(image, kCVImageBufferYCbCrMatrixKey, nullptr));
   const bool bt601 = matrix && CFEqual(matrix, kCVImageBufferYCbCrMatrix_ITU_R_601_4);
   if (matrix) CFRelease(matrix);
-  frame.full_range = CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
-  video_format_get_parameters(bt601 ? VIDEO_CS_601 : VIDEO_CS_709, frame.full_range ? VIDEO_RANGE_FULL : VIDEO_RANGE_PARTIAL,
+  const auto trc_key = static_cast<CFStringRef>(CVBufferCopyAttachment(image, kCVImageBufferTransferFunctionKey, nullptr));
+  video_colorspace cs = bt601 ? VIDEO_CS_601 : VIDEO_CS_709;
+  video_trc trc = VIDEO_TRC_SRGB;
+  if (trc_key) {
+   if (CFEqual(trc_key, kCVImageBufferTransferFunction_ITU_R_2100_HLG)) {
+    cs = VIDEO_CS_2100_HLG;
+    trc = VIDEO_TRC_HLG;
+   } else if (CFEqual(trc_key, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ)) {
+    cs = VIDEO_CS_2100_PQ;
+    trc = VIDEO_TRC_PQ;
+   }
+   CFRelease(trc_key);
+  }
+  const bool full_range = cv_fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
+   cv_fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange;
+  frame.range = full_range ? VIDEO_RANGE_FULL : VIDEO_RANGE_PARTIAL;
+  frame.trc = static_cast<uint8_t>(trc);
+  video_format_get_parameters_for_format(cs, frame.range, frame.format,
    frame.color_matrix, frame.color_range_min, frame.color_range_max);
   if (frame.data[0] && frame.data[1]) {
-   obs_source_output_video(source, &frame); // libobs copies the planes before returning.
+   obs_source_output_video2(source, &frame); // libobs copies the planes before returning.
    current_width.store(frame.width);
    current_height.store(frame.height);
    std::lock_guard<std::mutex> lock(mutex);

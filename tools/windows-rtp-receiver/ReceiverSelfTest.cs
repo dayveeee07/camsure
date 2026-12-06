@@ -8,9 +8,9 @@ internal static class ReceiverSelfTest
         public List<EncodedVideoAccessUnit> Units { get; } = [];
         public void Submit(EncodedVideoAccessUnit unit) => Units.Add(unit);
     }
-    internal static byte[] Packet(ushort sequence, uint timestamp, long pts, byte[] nal, bool marker, bool key, uint stream = 9)
+    internal static byte[] Packet(ushort sequence, uint timestamp, long pts, byte[] nal, bool marker, bool key, uint stream = 9, byte payloadType = 96)
     {
-        var packet = new byte[36 + nal.Length]; packet[0] = 0x90; packet[1] = (byte)(96 | (marker ? 128 : 0));
+        var packet = new byte[36 + nal.Length]; packet[0] = 0x90; packet[1] = (byte)(payloadType | (marker ? 128 : 0));
         BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(2), sequence);
         BinaryPrimitives.WriteUInt32BigEndian(packet.AsSpan(4), timestamp);
         BinaryPrimitives.WriteUInt32BigEndian(packet.AsSpan(8), stream);
@@ -20,6 +20,8 @@ internal static class ReceiverSelfTest
         packet[25] = 0x23; packet[30] = 0x30; packet[31] = (byte)(key ? 3 : 0);
         nal.CopyTo(packet, 36); return packet;
     }
+    internal static byte[] HevcPacket(ushort sequence, uint timestamp, long pts, byte[] nal, bool marker, bool key, uint stream = 9) =>
+        Packet(sequence, timestamp, pts, nal, marker, key, stream, payloadType: 97);
     public static int Run()
     {
         UsbNetworkSelfTest.Run();
@@ -120,7 +122,57 @@ internal static class ReceiverSelfTest
         Require(roReceiver.PacketGaps == 1 && roReceiver.TryBuildKeyframeRequest(rt2 + Stopwatch.Frequency * 25 / 1000, out _),
             "Expired reorder hole falls back to CSKF");
 
-        Console.WriteLine("PASS: exact PTS, owned AU, cached SPS/PPS, FU-A, sequence loss/discontinuity, stream restart isolation, CSKF + CSNK NACK/reorder feedback.");
+        // PT=97 HEVC single-NAL, AP, FU, VPS+SPS+PPS caching, IRAP keyframe, NACK repair, and codec-switch isolation.
+        var hevcSink = new Sink();
+        var hevcRx = new RtpH264Receiver(hevcSink);
+        void SendHevc(ushort seq, uint ts, long pts, byte[] payload, bool marker, bool key, uint ssrc = 50)
+        {
+            var pkt = HevcPacket(seq, ts, pts, payload, marker, key, ssrc);
+            hevcRx.Process(pkt, pkt.Length, Stopwatch.GetTimestamp());
+            Array.Fill(pkt, (byte)0);
+        }
+        // VPS(32)=0x40,0x01 | SPS(33)=0x42,0x01 | PPS(34)=0x44,0x01 via AP(48)=0x60,0x01 then IDR_W_RADL(19)=0x26,0x01
+        SendHevc(1, 0, 2_000_000, [0x60, 0x01, 0, 3, 0x40, 0x01, 0xAA, 0, 3, 0x42, 0x01, 0xBB, 0, 3, 0x44, 0x01, 0xCC], false, true);
+        SendHevc(2, 0, 2_000_000, [0x26, 0x01, 0x11, 0x22], true, true);
+        Require(hevcSink.Units.Count == 1 && hevcSink.Units[0].Codec == VideoCodec.Hevc &&
+            hevcSink.Units[0].Keyframe && hevcSink.Units[0].Discontinuity &&
+            hevcSink.Units[0].CodecConfiguration.Length == 21, "HEVC AP VPS+SPS+PPS and IDR");
+        // Non-IRAP P-slice via FU (49 = 0x62, LayerId=3 -> b0=0x62, b1=0x19; FU type=1 = 0x81 start, 0x41 end)
+        SendHevc(3, 3000, 2_033_333, [0x62, 0x19, 0x81, 0x55, 0x66], false, false);
+        SendHevc(4, 3000, 2_033_333, [0x62, 0x19, 0x41, 0x77, 0x88], true, false);
+        Require(hevcSink.Units.Count == 2 && !hevcSink.Units[1].Discontinuity &&
+            hevcSink.Units[1].Codec == VideoCodec.Hevc && !hevcSink.Units[1].Keyframe &&
+            hevcSink.Units[1].AnnexB.SequenceEqual(new byte[] { 0, 0, 0, 1, 0x02, 0x19, 0x55, 0x66, 0x77, 0x88 }),
+            "HEVC FU reconstruction with LayerId/TID preservation");
+        // Switching back to H.264 on same receiver isolates codec config and emits discontinuity + VideoCodec.H264.
+        var h264Switch = Packet(5, 6000, 2_066_667, [0x65, 0x99], true, true, 50);
+        hevcRx.Process(h264Switch, h264Switch.Length, Stopwatch.GetTimestamp());
+        Require(hevcSink.Units.Count == 3 && hevcSink.Units[2].Codec == VideoCodec.H264 &&
+            hevcSink.Units[2].Discontinuity && hevcSink.Units[2].CodecConfiguration.Length == 0,
+            "Mid-stream HEVC->H264 codec switch clears HEVC config");
+
+        // RtpReorderBuffer NACK repair on PT=97 HEVC
+        var hevcRoSink = new Sink();
+        var hevcRoRx = new RtpH264Receiver(hevcRoSink);
+        var hevcRoBuf = new RtpReorderBuffer(hevcRoRx, LatencyProfileSettings.For(WirelessLatencyProfile.Balanced), usb: false);
+        long hrt = Stopwatch.GetTimestamp();
+        var hp1 = HevcPacket(1, 0, 1_000_000, [0x40, 0x01, 0x01], false, true, 88);
+        var hp2 = HevcPacket(2, 0, 1_000_000, [0x42, 0x01, 0x02], false, true, 88);
+        var hp3 = HevcPacket(3, 0, 1_000_000, [0x44, 0x01, 0x03], false, true, 88);
+        var hp4 = HevcPacket(4, 0, 1_000_000, [0x26, 0x01, 0x04], true, true, 88);
+        hevcRoBuf.Process(hp1, hp1.Length, hrt);
+        hevcRoBuf.TryBuildFeedback(hrt, out _); // greeting
+        hevcRoBuf.Process(hp3, hp3.Length, hrt + Stopwatch.Frequency * 4 / 1000);
+        hevcRoBuf.Process(hp4, hp4.Length, hrt + Stopwatch.Frequency * 5 / 1000);
+        Require(hevcRoBuf.TryBuildFeedback(hrt + Stopwatch.Frequency * 7 / 1000, out var hNack) &&
+            NackFeedback.TryDecode(hNack, out var hNackDec) && hNackDec.MissingSequences.SequenceEqual(new ushort[] { 2 }),
+            "PT=97 HEVC CSNK NACK emitted for missing seq 2");
+        hevcRoBuf.Process(hp2, hp2.Length, hrt + Stopwatch.Frequency * 9 / 1000);
+        Require(hevcRoSink.Units.Count == 1 && hevcRoSink.Units[0].Codec == VideoCodec.Hevc &&
+            hevcRoBuf.NackRepaired == 1 && hevcRoRx.PacketGaps == 0,
+            "PT=97 HEVC NACK repair completes AU with 0 gaps");
+
+        Console.WriteLine("PASS: exact PTS, owned AU, cached VPS/SPS/PPS, H.264+HEVC AP/FU, sequence loss/discontinuity, stream restart isolation, CSKF + CSNK NACK/reorder feedback.");
         return 0;
     }
 }

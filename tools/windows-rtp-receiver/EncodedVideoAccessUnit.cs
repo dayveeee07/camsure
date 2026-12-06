@@ -1,4 +1,4 @@
-internal enum VideoCodec { H264 }
+internal enum VideoCodec { H264, Hevc }
 // Owned immutable-by-contract snapshots. No RTP fields escape the adapter.
 internal sealed record EncodedVideoAccessUnit(
     ulong SessionId, byte[] AnnexB, long PresentationTimeUs, bool Keyframe,

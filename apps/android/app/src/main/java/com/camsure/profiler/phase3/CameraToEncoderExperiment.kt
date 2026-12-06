@@ -72,7 +72,9 @@ data class DirectModePlan(
     val encoderAdvertisesExactMode: Boolean = true,
     val minBitrateBps: Int = 1_500_000,
     val maxBitrateBps: Int = bitrateBps,
-    val encoderSupportsAlignedMode: Boolean = false
+    val encoderSupportsAlignedMode: Boolean = false,
+    val codec: VideoCodecId = VideoCodecId.H264,
+    val dynamicRange: VideoDynamicRange = VideoDynamicRange.SDR
 )
 
 internal fun alignedEncodeSize(
@@ -184,7 +186,9 @@ data class ExperimentSnapshot(
     val appliedNoiseReductionMode: Int? = null,
     val appliedEdgeMode: Int? = null,
     val activeTargetBitrateBps: Int? = null,
-    val abrAdjustments: Long = 0L
+    val abrAdjustments: Long = 0L,
+    val videoCodec: String = VideoCodecId.H264.label,
+    val dynamicRange: String = VideoDynamicRange.SDR.label
 ) {
     val isTerminal: Boolean
         get() = state == "completed" || state == "stopped" || state == "failed"
@@ -254,7 +258,44 @@ object CameraEncoderExperimentDiscovery {
         )
     }
 
-    fun discoverDirectModes(context: Context, route: CameraRoute, include4k: Boolean = false, trial1080: Boolean = false, bitratePresetBps: Int = 0): List<DirectModePlan> {
+    fun supportsCodec(codec: VideoCodecId): Boolean = hardwareEncoders(codec).isNotEmpty()
+
+    fun supportsHlg10(context: Context, route: CameraRoute): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        val manager = context.getSystemService(CameraManager::class.java) ?: return false
+        val characteristics = try {
+            manager.getCameraCharacteristics(route.characteristicsCameraId)
+        } catch (_: Exception) {
+            return false
+        }
+        val profiles = characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES)
+            ?: return false
+        val hlgProfile = android.hardware.camera2.params.DynamicRangeProfiles.HLG10
+        if (hlgProfile !in profiles.supportedProfiles) return false
+        val constraints = profiles.getProfileCaptureRequestConstraints(hlgProfile)
+        val previewConcurrent = constraints.isEmpty() ||
+            android.hardware.camera2.params.DynamicRangeProfiles.STANDARD in constraints
+        if (!previewConcurrent) return false
+        return hardwareEncoders(VideoCodecId.HEVC).any { encoderSupportsMain10(it) }
+    }
+
+    private fun encoderSupportsMain10(info: MediaCodecInfo): Boolean = try {
+        info.getCapabilitiesForType(VideoCodecId.HEVC.mimeType).profileLevels.any {
+            it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10
+        }
+    } catch (_: Exception) {
+        false
+    }
+
+    fun discoverDirectModes(
+        context: Context,
+        route: CameraRoute,
+        include4k: Boolean = true,
+        trial1080: Boolean = false,
+        bitratePresetBps: Int = 0,
+        codec: VideoCodecId = VideoCodecId.H264,
+        dynamicRange: VideoDynamicRange = VideoDynamicRange.SDR
+    ): List<DirectModePlan> {
         val manager = context.getSystemService(CameraManager::class.java)
             ?: throw IllegalStateException("Camera service is unavailable.")
         val characteristics = manager.getCameraCharacteristics(route.characteristicsCameraId)
@@ -270,12 +311,17 @@ object CameraEncoderExperimentDiscovery {
             ?.minWithOrNull(compareBy<Range<Int>> { it.upper - it.lower }.thenBy { it.lower })
             ?: return emptyList()
 
-        val encoders = hardwareH264Encoders()
+        val allCodecEncoders = hardwareEncoders(codec)
+        val encoders = if (codec == VideoCodecId.HEVC && dynamicRange == VideoDynamicRange.HLG10) {
+            allCodecEncoders.filter(::encoderSupportsMain10)
+        } else {
+            allCodecEncoders
+        }
         val plans = mutableListOf<DirectModePlan>()
         val cameraAdvertises1080 = sizes.any { it.width == 1920 && it.height == 1080 }
         encoders.forEach { info ->
             val codecCapabilities = try {
-                info.getCapabilitiesForType(H264_MIME)
+                info.getCapabilitiesForType(codec.mimeType)
             } catch (_: Exception) {
                 null
             } ?: return@forEach
@@ -318,7 +364,8 @@ object CameraEncoderExperimentDiscovery {
                         width = size.width,
                         height = size.height,
                         minSupportedBps = video.bitrateRange.lower,
-                        maxSupportedBps = video.bitrateRange.upper
+                        maxSupportedBps = video.bitrateRange.upper,
+                        codec = codec
                     )
                     plans += DirectModePlan(
                         width = size.width,
@@ -336,7 +383,9 @@ object CameraEncoderExperimentDiscovery {
                         encoderAdvertisesExactMode = supported,
                         minBitrateBps = video.bitrateRange.lower,
                         maxBitrateBps = video.bitrateRange.upper,
-                        encoderSupportsAlignedMode = alignedSupported
+                        encoderSupportsAlignedMode = alignedSupported,
+                        codec = codec,
+                        dynamicRange = dynamicRange
                     )
                 }
             }
@@ -352,10 +401,10 @@ object CameraEncoderExperimentDiscovery {
             listOf(android.util.Size(1920, 1080), android.util.Size(3840, 2160)).forEach { target ->
                 val cameraSize = advertised.any { it == target }
                 val duration = if (cameraSize) try { streamMap.getOutputMinFrameDuration(MediaCodec::class.java, target) } catch (_: Exception) { 0L } else 0L
-                alignmentNotes += "High-resolution probe ${target}@30: camera output advertised=$cameraSize; minimum frame duration=$duration ns (0 means unknown)."
+                alignmentNotes += "Resolution probe ${target}@30 (${codec.label} ${dynamicRange.label}): camera output advertised=$cameraSize; minimum frame duration=$duration ns (0 means unknown)."
                 encoders.forEach { info ->
                     try {
-                        val video = info.getCapabilitiesForType(H264_MIME).videoCapabilities
+                        val video = info.getCapabilitiesForType(codec.mimeType).videoCapabilities
                             ?: throw IllegalStateException("No video capabilities")
                         alignmentNotes += "${info.name}: ${target}@30 supported=${video.areSizeAndRateSupported(target.width, target.height, 30.0)}; alignment=${video.widthAlignment}×${video.heightAlignment}."
                     } catch (error: Exception) {
@@ -363,12 +412,11 @@ object CameraEncoderExperimentDiscovery {
                     }
                 }
             }
-            alignmentNotes += "Metadata support is not runtime proof. This trial selects the largest exact eligible size up to 3840×2160; confirm the actual requested and output dimensions in runtime JSON."
         }
         if (cameraAdvertises1080 && !anyDirect1080) {
             val details = encoders.mapNotNull { info ->
                 val video = try {
-                    info.getCapabilitiesForType(H264_MIME).videoCapabilities
+                    info.getCapabilitiesForType(codec.mimeType).videoCapabilities
                 } catch (_: Exception) {
                     null
                 } ?: return@mapNotNull null
@@ -380,7 +428,7 @@ object CameraEncoderExperimentDiscovery {
                         (if (!widthFits) "width" else "height") + " alignment."
                 } else null
             }.distinct()
-            alignmentNotes += "Camera advertises 1920×1080, but no non-alias hardware H.264 encoder reports the exact 1920×1080@30 direct mode as supported."
+            alignmentNotes += "Camera advertises 1920×1080, but no non-alias hardware ${codec.label} encoder reports the exact 1920×1080@30 direct mode as supported."
             alignmentNotes += if (details.isNotEmpty()) details.joinToString(" ") else
                 "The exact-size rejection is not explained by the reported alignment fields alone."
             alignmentNotes += "An aligned 1920×1088 backing surface with a visible 1080-line crop or another GPU path has not been attempted."
@@ -413,11 +461,11 @@ object CameraEncoderExperimentDiscovery {
         }
     }
 
-    private fun hardwareH264Encoders(): List<MediaCodecInfo> {
+    private fun hardwareEncoders(codec: VideoCodecId): List<MediaCodecInfo> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return emptyList()
         return MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
             .asSequence()
-            .filter { it.isEncoder && H264_MIME in it.supportedTypes }
+            .filter { it.isEncoder && codec.mimeType in it.supportedTypes }
             .filter { it.isHardwareAccelerated && !it.isSoftwareOnly && !it.isAlias }
             .toList()
     }
@@ -837,7 +885,9 @@ class CameraToEncoderExperiment(
         exactDirect1080pSupported = plan.direct1080pSupported,
         requestedBitrateMode = plan.bitrateModeName,
         cameraAeFpsRange = plan.fpsRange.lower.toString() + "–" + plan.fpsRange.upper,
-        planNotes = plan.diagnosticNotes
+        planNotes = plan.diagnosticNotes,
+        videoCodec = plan.codec.label,
+        dynamicRange = plan.dynamicRange.label
     )
 
     fun start() {
@@ -893,7 +943,8 @@ class CameraToEncoderExperiment(
                     width = plan.width,
                     height = plan.height,
                     wirelessSlot = wirelessSlot,
-                    onKeyframeRequested = { handler.post { requestSyncFrame() } }
+                    onKeyframeRequested = { handler.post { requestSyncFrame() } },
+                    codec = plan.codec
                 ) { message ->
                     handler.post { failLink(message) }
                 }
@@ -904,10 +955,11 @@ class CameraToEncoderExperiment(
                 accessUnitSink = EncodedAccessUnitSink(
                     queue = sender.queue,
                     onCodecConfiguration = sender::setCodecConfiguration,
-                    onAccessUnitCompleted = ::recordCompletedAccessUnit
+                    onAccessUnitCompleted = ::recordCompletedAccessUnit,
+                    codec = plan.codec
                 )
                 latestSnapshot = latestSnapshot.copy(
-                    pathDescription = "Camera2 writes directly to the MediaCodec input Surface. The RTP path copies only compressed H.264 access units into a pooled, bounded sender queue; it does not copy raw pixels or wait for network I/O.",
+                    pathDescription = "Camera2 writes directly to the MediaCodec input Surface. The RTP path copies only compressed ${plan.codec.label} (${plan.dynamicRange.label}) access units into a pooled, bounded sender queue; it does not copy raw pixels or wait for network I/O.",
                     timestampCaveat = "MediaCodec PTS stays the source of truth. RTP uses a per-stream 90 kHz mapping; the prototype also carries exact source PTS in an RFC 8285 extension for receiver comparison."
                 )
             }
@@ -915,12 +967,18 @@ class CameraToEncoderExperiment(
                 val created = MediaCodec.createByCodecName(plan.encoderName)
                 codec = created
                 created.setCallback(encoderCallback, handler)
-                fun baseFormat(): MediaFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, plan.width, plan.height).apply {
+                fun baseFormat(): MediaFormat = MediaFormat.createVideoFormat(plan.codec.mimeType, plan.width, plan.height).apply {
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                     setInteger(MediaFormat.KEY_BIT_RATE, plan.bitrateBps)
                     setInteger(MediaFormat.KEY_FRAME_RATE, 30)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                     setInteger(MediaFormat.KEY_BITRATE_MODE, plan.bitrateMode)
+                    if (plan.codec == VideoCodecId.HEVC && plan.dynamicRange == VideoDynamicRange.HLG10) {
+                        setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10)
+                        setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT2020)
+                        setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_HLG)
+                        setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+                    }
                 }
                 val lowLatencyFormat = baseFormat().apply {
                     setInteger(MediaFormat.KEY_PRIORITY, 0)
@@ -943,7 +1001,8 @@ class CameraToEncoderExperiment(
                     TAG,
                     "Hardware encoder configured: " + plan.encoderName + " " +
                         plan.width + "×" + plan.height + "@30, bitrate=" +
-                        plan.bitrateBps + ", mode=" + plan.bitrateModeName
+                        plan.bitrateBps + ", mode=" + plan.bitrateModeName +
+                        ", codec=" + plan.codec.label + ", range=" + plan.dynamicRange.label
                 )
             }
             update("opening_camera", "Opening Camera2 camera " + route.cameraId + "…")
@@ -1019,7 +1078,7 @@ class CameraToEncoderExperiment(
                         thermalAtStart = currentThermalStatus()
                         batteryAtStart = readBattery()
                         refreshHealthTelemetry(batteryAtStart, 0f, plan.bitrateBps / 1000)
-                        update("running", if (previewOnly) "Preview active." else if (continuous) "Continuous streaming active." else "Running direct Camera2 → hardware H.264 for " + runDurationMinutes + " minutes.")
+                        update("running", if (previewOnly) "Preview active." else if (continuous) "Continuous streaming active (${plan.codec.label} · ${plan.dynamicRange.label})." else "Running direct Camera2 → hardware ${plan.codec.label} for " + runDurationMinutes + " minutes.")
                         session.setRepeatingRequest(request, captureCallback, handler)
                         // Reacquire a requested focus lock in this new session rather than carrying old lens state.
                         if (controls.requested.focusLocked) {
@@ -1079,6 +1138,9 @@ class CameraToEncoderExperiment(
                 if (!previewOnly && microphoneInputId != null && Build.VERSION.SDK_INT >= 33) {
                     setTimestampBase(OutputConfiguration.TIMESTAMP_BASE_SENSOR)
                 }
+                if (!previewOnly && plan.dynamicRange == VideoDynamicRange.HLG10 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    setDynamicRangeProfile(android.hardware.camera2.params.DynamicRangeProfiles.HLG10)
+                }
                 if (route.physicalCameraId != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     setPhysicalCameraId(route.physicalCameraId)
                 }
@@ -1088,6 +1150,9 @@ class CameraToEncoderExperiment(
                 val config = SessionConfiguration(
                     SessionConfiguration.SESSION_REGULAR,
                     listOf(output) + if (!previewOnly && previewSurface != null) listOf(OutputConfiguration(previewSurface).apply {
+                        if (plan.dynamicRange == VideoDynamicRange.HLG10 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            setDynamicRangeProfile(android.hardware.camera2.params.DynamicRangeProfiles.STANDARD)
+                        }
                         route.physicalCameraId?.let { setPhysicalCameraId(it) }
                     }) else emptyList(),
                     executor,
@@ -1729,7 +1794,9 @@ object RuntimeExperimentReportJson {
                 .put("height", snapshot.height)
                 .put("frameRateFps", snapshot.requestedFps)
                 .put("cameraAeFpsRange", snapshot.cameraAeFpsRange)
-                .put("codecMime", MediaFormat.MIMETYPE_VIDEO_AVC)
+                .put("codecMime", if (snapshot.videoCodec == VideoCodecId.HEVC.label) VideoCodecId.HEVC.mimeType else VideoCodecId.H264.mimeType)
+                .put("videoCodec", snapshot.videoCodec)
+                .put("dynamicRange", snapshot.dynamicRange)
                 .put("bitrateBps", snapshot.requestedBitrateBps)
                 .put("bitrateMode", snapshot.requestedBitrateMode))
             .put("encoder", JSONObject()

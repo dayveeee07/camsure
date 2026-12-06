@@ -10,7 +10,7 @@ internal data class SenderPolicy(
     companion object {
         fun forSize(width: Int, height: Int): SenderPolicy =
             if (width > 1920 || height > 1080) {
-                SenderPolicy(4 * 1024 * 1024, 2 * 1024 * 1024, 32, wifiBurstPackets = 24, wifiSendBufferBytes = 1024 * 1024)
+                SenderPolicy(6 * 1024 * 1024, 4 * 1024 * 1024, 32, wifiBurstPackets = 24, wifiSendBufferBytes = 1024 * 1024)
             } else {
                 SenderPolicy(512 * 1024, 512 * 1024, 8, wifiBurstPackets = 12, wifiSendBufferBytes = 512 * 1024)
             }

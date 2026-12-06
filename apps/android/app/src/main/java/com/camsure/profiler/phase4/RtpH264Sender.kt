@@ -1,6 +1,7 @@
 package com.camsure.profiler.phase4
 
 import android.media.MediaCodec
+import com.camsure.profiler.phase3.VideoCodecId
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -89,6 +90,7 @@ class RtpH264Sender(
     height: Int = 720,
     private val wirelessSlot: WirelessSlotIdentity? = null,
     private val onKeyframeRequested: () -> Unit = {},
+    private val codec: VideoCodecId = VideoCodecId.H264,
     private val onLinkLost: (String) -> Unit = {}
 ) : AutoCloseable {
     private val policy = SenderPolicy.forSize(width, height)
@@ -187,7 +189,7 @@ class RtpH264Sender(
         return RtpH264TransportSnapshot(
             state = state,
             destination = endpoint.display,
-            payloadType = PAYLOAD_TYPE,
+            payloadType = codec.rtpPayloadType,
             packetizationMode = PACKETIZATION_MODE,
             ssrc = ssrc,
             timestampClockHz = RTP_CLOCK_HZ,
@@ -435,6 +437,10 @@ class RtpH264Sender(
     }
 
     private fun sendAccessUnit(unit: EncodedAccessUnit, packetBytes: ByteArray, retransmitBytes: ByteArray) {
+        if (codec == VideoCodecId.HEVC) {
+            sendHevcAccessUnit(unit, packetBytes, retransmitBytes)
+            return
+        }
         val nals = H264NalUnits.ranges(unit.bytes, unit.size)
         if (nals.isEmpty()) {
             malformedUnitCount.incrementAndGet()
@@ -491,6 +497,99 @@ class RtpH264Sender(
         }
         accessUnitCount.incrementAndGet()
         lastSentPtsUs = unit.presentationTimeUs
+    }
+
+    private fun sendHevcAccessUnit(unit: EncodedAccessUnit, packetBytes: ByteArray, retransmitBytes: ByteArray) {
+        val nals = HevcNalUnits.ranges(unit.bytes, unit.size)
+        if (nals.isEmpty()) {
+            malformedUnitCount.incrementAndGet()
+            queue.requestKeyFrameRecovery()
+            return
+        }
+        val containsIrap = HevcNalUnits.containsIrap(nals)
+        val isKeyFrame = unit.isKeyFrame || containsIrap
+        val configuration = synchronized(lock) { codecConfiguration }
+        val containsVps = HevcNalUnits.containsType(nals, HevcNalUnits.NAL_VPS)
+        val containsSps = HevcNalUnits.containsType(nals, HevcNalUnits.NAL_SPS)
+        val containsPps = HevcNalUnits.containsType(nals, HevcNalUnits.NAL_PPS)
+        val inlineComplete = containsVps && containsSps && containsPps
+        val sendConfiguration = isKeyFrame && configuration?.isComplete == true
+        if (isKeyFrame && !sendConfiguration && !inlineComplete) {
+            missingConfigCount.incrementAndGet()
+            queue.requestKeyFrameRecovery()
+            return
+        }
+
+        val sources = ArrayList<NalSource>()
+        var configurationIncluded = inlineComplete
+        if (sendConfiguration) {
+            configuration!!.parameterSets.forEach { configNal ->
+                val type = HevcNalUnits.nalType(configNal)
+                val missing = (type == HevcNalUnits.NAL_VPS && !containsVps) ||
+                    (type == HevcNalUnits.NAL_SPS && !containsSps) ||
+                    (type == HevcNalUnits.NAL_PPS && !containsPps)
+                if (missing) sources += NalSource(configNal, 0, configNal.size)
+            }
+            configurationIncluded = configurationIncluded || sources.isNotEmpty()
+        }
+        nals.forEach { sources += NalSource(unit.bytes, it.offset, it.length) }
+        if (sources.isEmpty()) {
+            malformedUnitCount.incrementAndGet()
+            queue.requestKeyFrameRecovery()
+            return
+        }
+
+        val timestamp = rtpTimestamp(unit.presentationTimeUs)
+        val extensionFlags = (if (isKeyFrame) FLAG_KEY_FRAME else 0) or
+            (if (configurationIncluded) FLAG_CODEC_CONFIGURATION_INCLUDED else 0)
+        for (nalIndex in sources.indices) {
+            val nal = sources[nalIndex]
+            packetizeHevcNal(
+                source = nal,
+                packetBytes = packetBytes,
+                retransmitBytes = retransmitBytes,
+                ptsUs = unit.presentationTimeUs,
+                rtpTimestamp = timestamp,
+                codecFlags = unit.mediaCodecFlags,
+                extensionFlags = extensionFlags,
+                finalNal = nalIndex == sources.lastIndex
+            )
+        }
+        accessUnitCount.incrementAndGet()
+        lastSentPtsUs = unit.presentationTimeUs
+    }
+
+    private fun packetizeHevcNal(
+        source: NalSource,
+        packetBytes: ByteArray,
+        retransmitBytes: ByteArray,
+        ptsUs: Long,
+        rtpTimestamp: Long,
+        codecFlags: Int,
+        extensionFlags: Int,
+        finalNal: Boolean
+    ) {
+        val payloadCapacity = MAX_RTP_PACKET_BYTES - RTP_HEADER_BYTES
+        HevcRtpPacketizer.packetizeNal(
+            nal = source.bytes,
+            nalOffset = source.offset,
+            nalLength = source.length,
+            payloadCapacity = payloadCapacity,
+            finalNal = finalNal
+        ) { chunkBytes, chunkOffset, chunkLength, marker, fragmentIndex ->
+            if (fragmentIndex > 0 && fragmentIndex % 8 == 0) processPendingNacks(retransmitBytes)
+            sendPacket(
+                packetBytes = packetBytes,
+                payloadBytes = chunkBytes,
+                payloadOffset = chunkOffset,
+                payloadLength = chunkLength,
+                ptsUs = ptsUs,
+                rtpTimestamp = rtpTimestamp,
+                codecFlags = codecFlags,
+                extensionFlags = extensionFlags,
+                marker = marker
+            )
+        }
     }
 
     private fun packetizeNal(
@@ -565,7 +664,7 @@ class RtpH264Sender(
         checkUsbLink()
         if (usbLink != null && android.os.SystemClock.elapsedRealtimeNanos() - sendingQueuedAtNs > 100_000_000L) throw StaleUsbAccessUnit()
         packetBytes[0] = RTP_VERSION_AND_EXTENSION.toByte()
-        packetBytes[1] = (PAYLOAD_TYPE or if (marker) 0x80 else 0).toByte()
+        packetBytes[1] = (codec.rtpPayloadType or if (marker) 0x80 else 0).toByte()
         val seq = sequence.getAndIncrement() and 0xffffL
         put16(packetBytes, 2, seq.toInt())
         put32(packetBytes, 4, rtpTimestamp)
@@ -663,5 +762,54 @@ class RtpH264Sender(
         private const val EXT_CODEC_FLAGS_HEADER = 0x23
         private const val EXT_UNIT_FLAGS_HEADER = 0x30
         private const val UINT32_MASK = 0xffff_ffffL
+    }
+}
+
+internal object HevcRtpPacketizer {
+    private const val NAL_FU = 49
+    private const val FU_START = 0x80
+    private const val FU_END = 0x40
+
+    fun packetizeNal(
+        nal: ByteArray,
+        nalOffset: Int = 0,
+        nalLength: Int = nal.size - nalOffset,
+        payloadCapacity: Int = RtpH264Sender.MAX_RTP_PACKET_BYTES - 32,
+        finalNal: Boolean = true,
+        emit: (bytes: ByteArray, offset: Int, length: Int, marker: Boolean, fragmentIndex: Int) -> Unit
+    ) {
+        if (nalLength <= payloadCapacity) {
+            emit(nal, nalOffset, nalLength, finalNal, 0)
+            return
+        }
+        if (nalLength < 3) throw IllegalArgumentException("HEVC NAL unit is too short to fragment.")
+        val b0 = nal[nalOffset].toInt() and 0xff
+        val b1 = nal[nalOffset + 1].toInt() and 0xff
+        val nalType = (b0 ushr 1) and 0x3f
+        val fuHdr0 = ((b0 and 0x81) or (NAL_FU shl 1)).toByte()
+        val fuHdr1 = b1.toByte()
+        val fragmentCapacity = payloadCapacity - 3
+        require(fragmentCapacity > 0) { "Payload capacity too small for HEVC FU." }
+        val scratch = ByteArray(payloadCapacity)
+        var consumed = 2
+        var first = true
+        var fragmentIndex = 0
+        while (consumed < nalLength) {
+            val fragmentLength = minOf(fragmentCapacity, nalLength - consumed)
+            val last = consumed + fragmentLength == nalLength
+            scratch[0] = fuHdr0
+            scratch[1] = fuHdr1
+            scratch[2] = ((if (first) FU_START else 0) or (if (last) FU_END else 0) or nalType).toByte()
+            nal.copyInto(
+                destination = scratch,
+                destinationOffset = 3,
+                startIndex = nalOffset + consumed,
+                endIndex = nalOffset + consumed + fragmentLength
+            )
+            emit(scratch, 0, fragmentLength + 3, finalNal && last, fragmentIndex)
+            consumed += fragmentLength
+            first = false
+            fragmentIndex++
+        }
     }
 }

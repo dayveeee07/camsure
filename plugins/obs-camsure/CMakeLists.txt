@@ -44,8 +44,8 @@ target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE iphlpapi ws2_32)
 list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/.deps/obs-studio-31.1.1/cmake/finders")
 find_package(FFmpeg REQUIRED COMPONENTS avcodec avutil)
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE FFmpeg::avcodec FFmpeg::avutil)
-# The pinned avcodec binary imports these runtime dependencies even though
-# CamSure only decodes H.264. Never replace OBS's own FFmpeg DLLs.
+# The pinned avcodec binary imports these runtime dependencies for H.264/HEVC
+# decode. Never replace OBS's own FFmpeg DLLs.
 set(camsure_codec_dlls)
 foreach(dll avcodec-61.dll avutil-59.dll swresample-5.dll libx264-164.dll zlib.dll)
   find_file(camsure_${dll} NAMES ${dll} PATH_SUFFIXES bin REQUIRED)

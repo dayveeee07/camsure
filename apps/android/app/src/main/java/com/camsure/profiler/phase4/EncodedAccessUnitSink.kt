@@ -3,11 +3,12 @@ package com.camsure.profiler.phase4
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.SystemClock
+import com.camsure.profiler.phase3.VideoCodecId
 import java.nio.ByteBuffer
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** A complete compressed H.264 access unit; owns a pooled byte array until close(). */
+/** A complete compressed H.264/HEVC access unit; owns a pooled byte array until close(). */
 internal class EncodedAccessUnit(
     private val pool: EncodedByteArrayPool,
     val bytes: ByteArray,
@@ -28,10 +29,16 @@ data class CodecConfiguration(
     val version: Int,
     val parameterSets: List<ByteArray>,
     val spsCount: Int,
-    val ppsCount: Int
+    val ppsCount: Int,
+    val vpsCount: Int = 0,
+    val codec: VideoCodecId = VideoCodecId.H264
 ) {
     val isComplete: Boolean
-        get() = spsCount > 0 && ppsCount > 0
+        get() = if (codec == VideoCodecId.HEVC) {
+            vpsCount > 0 && spsCount > 0 && ppsCount > 0
+        } else {
+            spsCount > 0 && ppsCount > 0
+        }
 }
 
 data class AccessUnitSinkSnapshot(
@@ -80,7 +87,8 @@ data class AccessUnitQueueSnapshot(
 class EncodedAccessUnitSink internal constructor(
     private val queue: BoundedAccessUnitQueue,
     private val onCodecConfiguration: (CodecConfiguration) -> Unit,
-    private val onAccessUnitCompleted: (CompletedAccessUnitSummary) -> Unit
+    private val onAccessUnitCompleted: (CompletedAccessUnitSummary) -> Unit,
+    private val codec: VideoCodecId = VideoCodecId.H264
 ) : AutoCloseable {
     private val pool = EncodedByteArrayPool()
     private val frameBuilder = PooledByteBuilder(pool, MAX_ACCESS_UNIT_BYTES)
@@ -217,7 +225,11 @@ class EncodedAccessUnitSink internal constructor(
         val ptsUs = currentFramePtsUs ?: return
         val payload = frameBuilder.detach() ?: return
         val flags = currentFrameFlags and MediaCodec.BUFFER_FLAG_PARTIAL_FRAME.inv()
-        val containsIdr = H264NalUnits.containsType(H264NalUnits.ranges(payload.bytes, payload.size), NAL_IDR)
+        val containsIdr = if (codec == VideoCodecId.HEVC) {
+            HevcNalUnits.containsIrap(HevcNalUnits.ranges(payload.bytes, payload.size))
+        } else {
+            H264NalUnits.containsType(H264NalUnits.ranges(payload.bytes, payload.size), NAL_IDR)
+        }
         val keyFrame = (flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0 || containsIdr
         completedUnits++
         onAccessUnitCompleted(CompletedAccessUnitSummary(ptsUs, payload.size, flags, keyFrame))
@@ -226,28 +238,47 @@ class EncodedAccessUnitSink internal constructor(
 
     private fun installCodecConfiguration(buffers: List<ByteArray>) {
         val nals = ArrayList<ByteArray>()
-        buffers.forEach { bytes ->
-            H264NalUnits.ranges(bytes, bytes.size).forEach { range ->
-                if (range.nalType == 7 || range.nalType == 8 || range.nalType == 13) {
-                    val nal = bytes.copyOfRange(range.offset, range.offset + range.length)
-                    if (nals.none { it.contentEquals(nal) }) nals += nal
+        var vpsCount = 0
+        var spsCount = 0
+        var ppsCount = 0
+        if (codec == VideoCodecId.HEVC) {
+            buffers.forEach { bytes ->
+                HevcNalUnits.ranges(bytes, bytes.size).forEach { range ->
+                    if (HevcNalUnits.isParameterSet(range.nalType)) {
+                        val nal = bytes.copyOfRange(range.offset, range.offset + range.length)
+                        if (nals.none { it.contentEquals(nal) }) nals += nal
+                    }
                 }
             }
+            vpsCount = nals.count { HevcNalUnits.nalType(it) == HevcNalUnits.NAL_VPS }
+            spsCount = nals.count { HevcNalUnits.nalType(it) == HevcNalUnits.NAL_SPS }
+            ppsCount = nals.count { HevcNalUnits.nalType(it) == HevcNalUnits.NAL_PPS }
+        } else {
+            buffers.forEach { bytes ->
+                H264NalUnits.ranges(bytes, bytes.size).forEach { range ->
+                    if (range.nalType == 7 || range.nalType == 8 || range.nalType == 13) {
+                        val nal = bytes.copyOfRange(range.offset, range.offset + range.length)
+                        if (nals.none { it.contentEquals(nal) }) nals += nal
+                    }
+                }
+            }
+            spsCount = nals.count { it.isNotEmpty() && (it[0].toInt() and 0x1f) == 7 }
+            ppsCount = nals.count { it.isNotEmpty() && (it[0].toInt() and 0x1f) == 8 }
         }
-        val spsCount = nals.count { it.isNotEmpty() && (it[0].toInt() and 0x1f) == 7 }
-        val ppsCount = nals.count { it.isNotEmpty() && (it[0].toInt() and 0x1f) == 8 }
         if (nals.isEmpty()) {
             codecConfigurationFailures++
             return
         }
         val existing = codecConfiguration
-        if (existing != null && sameNals(existing.parameterSets, nals)) return
+        if (existing != null && existing.codec == codec && sameNals(existing.parameterSets, nals)) return
 
         val next = CodecConfiguration(
             version = (existing?.version ?: 0) + 1,
             parameterSets = nals,
             spsCount = spsCount,
-            ppsCount = ppsCount
+            ppsCount = ppsCount,
+            vpsCount = vpsCount,
+            codec = codec
         )
         codecConfiguration = next
         onCodecConfiguration(next)
@@ -275,7 +306,7 @@ class EncodedAccessUnitSink internal constructor(
     }
 
     companion object {
-        const val MAX_ACCESS_UNIT_BYTES = 2 * 1024 * 1024
+        const val MAX_ACCESS_UNIT_BYTES = 4 * 1024 * 1024
         private const val MAX_CODEC_CONFIG_BYTES = 256 * 1024
         private const val NAL_IDR = 5
     }
@@ -616,6 +647,66 @@ internal object H264NalUnits {
     }
 
     fun containsType(ranges: List<NalRange>, type: Int): Boolean = ranges.any { it.nalType == type }
+
+    private data class StartCode(val offset: Int, val prefixLength: Int)
+
+    private fun findStartCode(bytes: ByteArray, from: Int, size: Int): StartCode? {
+        var i = from
+        while (i + 2 < size) {
+            if (bytes[i].toInt() == 0 && bytes[i + 1].toInt() == 0) {
+                if (i + 3 < size && bytes[i + 2].toInt() == 0 && bytes[i + 3].toInt() == 1) {
+                    return StartCode(i, 4)
+                }
+                if (bytes[i + 2].toInt() == 1) return StartCode(i, 3)
+            }
+            i++
+        }
+        return null
+    }
+}
+
+internal object HevcNalUnits {
+    const val NAL_VPS = 32
+    const val NAL_SPS = 33
+    const val NAL_PPS = 34
+
+    fun nalType(nal: ByteArray, offset: Int = 0): Int =
+        if (offset < 0 || offset >= nal.size) -1 else (nal[offset].toInt() ushr 1) and 0x3f
+
+    fun isIrap(type: Int): Boolean = type in 16..21
+
+    fun isParameterSet(type: Int): Boolean = type == NAL_VPS || type == NAL_SPS || type == NAL_PPS
+
+    fun ranges(bytes: ByteArray, size: Int): List<NalRange> {
+        if (size <= 0 || size > bytes.size) return emptyList()
+        val first = findStartCode(bytes, 0, size)
+        if (first == null) {
+            if (size < 2 || (bytes[0].toInt() and 0x80) != 0) return emptyList()
+            val type = (bytes[0].toInt() ushr 1) and 0x3f
+            return if (type in 0..47) listOf(NalRange(0, size, type)) else emptyList()
+        }
+        if ((0 until first.offset).any { bytes[it].toInt() != 0 }) return emptyList()
+        val ranges = ArrayList<NalRange>()
+        var start = first
+        while (start != null) {
+            val nalOffset = start.offset + start.prefixLength
+            val next = findStartCode(bytes, nalOffset, size)
+            var nalEnd = next?.offset ?: size
+            while (nalEnd > nalOffset && bytes[nalEnd - 1].toInt() == 0) nalEnd--
+            if (nalEnd > nalOffset) {
+                if (nalEnd - nalOffset < 2 || (bytes[nalOffset].toInt() and 0x80) != 0) return emptyList()
+                val type = (bytes[nalOffset].toInt() ushr 1) and 0x3f
+                if (type !in 0..47) return emptyList()
+                ranges += NalRange(nalOffset, nalEnd - nalOffset, type)
+            }
+            start = next
+        }
+        return ranges
+    }
+
+    fun containsType(ranges: List<NalRange>, type: Int): Boolean = ranges.any { it.nalType == type }
+
+    fun containsIrap(ranges: List<NalRange>): Boolean = ranges.any { isIrap(it.nalType) }
 
     private data class StartCode(val offset: Int, val prefixLength: Int)
 

@@ -306,7 +306,7 @@ internal sealed class DnsSdReceiverAdvertisement : IDisposable
         WriteUInt16(srvData, 0); // weight
         WriteUInt16(srvData, _mediaPort);
         srvData.AddRange(EncodeName(_hostFqdn));
-        var txtValues = new List<string> { "version=1", "protocol=rtp-h264", "transport=udp", "audio=opus,pcm" };
+        var txtValues = new List<string> { "version=1", "protocol=rtp-h264", "video=hevc,h264", "transport=udp", "audio=opus,pcm" };
         if (_slotId is not null) {
             txtValues.AddRange(["slot=1", "id=" + _slotId, "name=" + _slotName, "pc=" + Environment.MachineName]);
             // Legacy Android NSD resolves only one host address. Supply the same

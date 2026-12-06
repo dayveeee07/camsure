@@ -52,7 +52,7 @@ internal sealed class RtpReorderBuffer
 
     public void Process(byte[] packet, int length, long nowTicks)
     {
-        if (length < 12 || length > 1200 || (packet[0] >> 6) != 2 || (packet[1] & 0x7f) != 96)
+        if (length < 12 || length > 1200 || (packet[0] >> 6) != 2 || (packet[1] & 0x7f) is not (96 or 97))
         {
             _receiver.Process(packet, length, nowTicks);
             return;

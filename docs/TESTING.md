@@ -1,5 +1,15 @@
 # TESTING.md
 
+## 4K, HEVC, Opt-In HLG10 HDR & Ethernet Priority (`D-050`) — 2026-12-07
+
+- **Host & unit checks:**
+  - **Android (`.\gradlew.bat testDebugUnitTest lintDebug assembleDebug assembleRelease`):** Passed **83** unit tests across **20** suites (`0` failures, `0` skipped), including `HevcRtpAndConfigTest` (`HevcNalUnits`, VPS+SPS+PPS completeness, RFC 7798 FU round-trip, `resolveEffectiveCodecAndRange`, HEVC/4K bitrate scaling, `rankLanTransport`), `0` lint errors, debug APK + signed release APK (`app-release.apk`) built.
+  - **Windows C# Receiver (`dotnet build -c Release`, `--self-test`, `package-receiver.ps1`):** `0` warnings/`0` errors; all **8** `--self-test` suites passed, including PT=97 slot filtering (`WirelessSlotSelfTest`) and HEVC single-NAL/AP/FU reassembly, VPS+SPS+PPS caching, `RtpReorderBuffer` PT=97 NACK repair, and HEVC↔H.264 stream-switch isolation (`ReceiverSelfTest`).
+  - **Windows C++ / `libobs` (`/WX`, `RelWithDebInfo`):** Built `obs-camsure.dll` + 9 test executables cleanly. Generated 256×256 HEVC Main 8-bit SDR (`bt709`) and HEVC Main 10 10-bit HLG (`bt2020nc / arib-std-b67`) Annex-B test bitstreams (`tests/hevc-fixtures.hpp`) via `ffmpeg.exe` (`hevc_nvenc`) and verified `camsure-decoder-test.exe` under both **D3D11VA** (`HEVC 8-bit SDR -> NV12 BT709`, `HEVC 10-bit HLG -> P010 BT2020_HLG`, H.264 720p/1080p/4K + 4×1080p concurrent + HEVC→H.264 switch) and **`CAMSURE_FORCE_SOFTWARE=1`** (`HEVC 8-bit SDR -> I420 BT709`, `HEVC 10-bit HLG -> I010 BT2020_HLG`). Verified `camsure-audio-clock-test.exe`, `camsure-audio-converter-test.exe`, `camsure-audio-feed-bus-test.exe`, `camsure-dock-model-test.exe`, `camsure-opus-audio-test.exe`, `camsure-scene-overrides-test.exe`, `camsure-receiver-process-test.exe`, `run-video-probe.ps1 -Audio -Wireless` (**157** distinct frames), and `--zoom-obs-test`.
+  - **macOS portable probe & build kit:** `camsure-mac-wireless` **1/1** passed including `hevc_reassembly_and_nack()` (`PT=97` slot lease, AP/FU reassembly, VPS/SPS/PPS extraction, 4-byte HVCC length prefix, `RtpReorderBuffer` NACK repair), both in-repo and from a clean temp extraction of `plugins/obs-camsure/dist/CamSure-Mac-Intel-WiFi-build-kit.zip` (**23** forward-slash entries).
+  - **Windows Installer (`.\plugins\obs-camsure\build-installer.ps1`):** Built `CamSure-Setup-1.0.0-x64.exe` (`39,488,185` bytes, SHA-256 `0A5E90872B8C8ABE1BAA7195327D0BA8CDC39BB8262904894EBAAAA58D4D718F`) with bundled self-contained `win-x64` receiver passing `--self-test`.
+- **Open physical gates:** On real hardware (`Xiaomi 14T`, `Samsung Galaxy A53`, and Intel macOS OBS): verify `4K` + `HEVC` end-to-end soak, verify `HDR (10-bit HLG)` capability gating (available on `HLG10`-capable devices vs disabled on SDR-only devices like Galaxy A53) + OBS `Rec. 2100 (HLG)` passthrough and SDR tone-mapping, and verify automatic `TRANSPORT_ETHERNET` selection via a USB-C Gigabit/PoE adapter when phone Wi-Fi is also enabled.
+
 ## Audio-Only Companion Source (`CamSure Audio Feed`, `D-049`) — 2026-12-07
 
 - **Host & unit checks:**

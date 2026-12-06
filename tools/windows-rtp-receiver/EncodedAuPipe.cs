@@ -13,7 +13,7 @@ internal sealed class EncodedAuPipe : IEncodedVideoSink, IDisposable
     private int _bytes;
     private long _drops, _written, _errors, _maxAge, _maxSubmitUs;
     private int _maxDepth;
-    private const int MaxBytes = 4 * 1024 * 1024;
+    private const int MaxBytes = 8 * 1024 * 1024;
     private const int MaxDepth = 4;
     private const int MaxAgeMs = 100;
 
@@ -29,7 +29,7 @@ internal sealed class EncodedAuPipe : IEncodedVideoSink, IDisposable
         lock (_gate)
         {
             if (_stop.IsCancellationRequested) return;
-            if (unit.Codec != VideoCodec.H264 || unit.AnnexB.Length is < 1 or > 2 * 1024 * 1024 || unit.CodecConfiguration.Length > 65536)
+            if (unit.Codec is not (VideoCodec.H264 or VideoCodec.Hevc) || unit.AnnexB.Length is < 1 or > 4 * 1024 * 1024 || unit.CodecConfiguration.Length > 65536)
             { _drops++; Flush(); return; }
             if (_queue.TryPeek(out var queued)) _maxAge = Math.Max(_maxAge, Age(queued));
             if (unit.Discontinuity || _queue.Count >= MaxDepth || _bytes + unit.AnnexB.Length + unit.CodecConfiguration.Length > MaxBytes ||
@@ -84,7 +84,10 @@ internal sealed class EncodedAuPipe : IEncodedVideoSink, IDisposable
                     BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(4), 1);
                     BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(8), unit.AnnexB.Length);
                     BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(12), unit.CodecConfiguration.Length);
-                    BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(16), (unit.Keyframe ? 1u : 0u) | (unit.Discontinuity ? 2u : 0u));
+                    var flags = (unit.Keyframe ? 1u : 0u) |
+                        (unit.Discontinuity ? 2u : 0u) |
+                        (unit.Codec == VideoCodec.Hevc ? 4u : 0u);
+                    BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(16), flags);
                     BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(24), unit.SessionId);
                     BinaryPrimitives.WriteInt64LittleEndian(header.AsSpan(32), unit.PresentationTimeUs);
                     BinaryPrimitives.WriteInt64LittleEndian(header.AsSpan(40), unit.ReconstructedAtTicks);

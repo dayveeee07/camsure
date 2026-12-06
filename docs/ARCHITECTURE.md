@@ -1,5 +1,19 @@
 # ARCHITECTURE.md
 
+## 4K, HEVC (H.265), Opt-In HLG10 HDR & Ethernet Priority (`D-050`) — 2026-12-07
+
+- **Dual-Codec RTP & Discovery (`PT = 96` H.264 / `PT = 97` HEVC):**
+  - Windows (`DnsSdReceiverAdvertisement.cs`) and macOS (`macos-camera.cpp`) advertise `video=hevc,h264` alongside legacy `protocol=rtp-h264`.
+  - Android `RtpH264Sender` (`HevcRtpPacketizer`) and `EncodedAccessUnitSink` (`HevcNalUnits`) packetize HEVC (`PT = 97`, RFC 7798 single NAL / `FU=49`, `VPS=32`/`SPS=33`/`PPS=34`, `IRAP=16..21`) with the same `CSNK` retransmission, `CSKF` keyframe feedback, and `4 MiB` max AU (`6 MiB` UHD sender queue).
+  - Windows `RtpH264Receiver` (`Program.cs`), `RtpReorderBuffer`, `WirelessSlot`, and `EncodedAuPipe` (`flags` bit 2 = HEVC, `8 MiB` pipe buffer) and macOS `H264Reassembler` / `RtpReorderBuffer` (`wireless-video.*`) accept `PT = 96/97`, reassemble RFC 7798 single/AP/FU NALs, isolate codec switches cleanly, and allow up to `4 MiB` AUs.
+- **Generic 4K, Codec/Bitrate Policy & Opt-In `HLG10` HDR (`VideoCodecConfig.kt`, `CameraToEncoderExperiment.kt`, `MainActivity.kt`):**
+  - `discoverDirectModes` enables 4K generically up to `3840×2160` (`alignedEncodeSize`), `BitratePreset` adds `20/28/35 Mbps` 4K options with `0.70×` Auto bitrate scaling for HEVC, and `MainActivity` defaults unset resolution to `1920×1080` while surfacing `Video codec` (`Auto` / `H.264` / `HEVC`) and capability-gated `HDR (10-bit HLG · HEVC)`.
+  - API 33+ `supportsHlg10` requires both `HLG10` dynamic-range support with concurrent `STANDARD` preview constraints and hardware `HEVCProfileMain10`; captures configure `BT.2020 / HLG / Limited` on `MediaCodec` and `OutputConfiguration.setDynamicRangeProfile(HLG10)`.
+- **Windows & macOS 8/10-bit Decode & OBS `obs_source_output_video2` (`video-decoder.*`, `video-session.cpp`, `macos-camera.cpp`):**
+  - Windows `FfmpegVideoDecoder` supports `AV_CODEC_ID_H264` and `AV_CODEC_ID_HEVC`, outputting `NV12`/`P010` (`D3D11VA`) or `I420`/`I010` (software) with `BT709`/`BT601`/`BT2020_HLG`/`BT2020_PQ` color metadata; `VideoSession::present` submits `obs_source_frame2` via `obs_source_output_video2` + `video_format_get_parameters_for_format`.
+  - macOS `Decoder` creates `CMVideoFormatDescriptionCreateFromHEVCParameterSets`, requests 10-bit `420YpCbCr10BiPlanarVideoRange` when `HLG`/`PQ`/10-bit is signaled, and `Receiver::present` submits `VIDEO_FORMAT_P010`/`NV12` via `obs_source_output_video2`.
+- **Wired Ethernet Preference (`rankLanTransport`, `NsdReceiverDiscovery.kt`, `MainActivity.kt`):** Sorts non-VPN `TRANSPORT_ETHERNET` ahead of `TRANSPORT_WIFI` in both mDNS address probing and LAN socket monitoring.
+
 ## Audio-Only Companion Source (`D-049`) — 2026-12-07
 
 - **Portable Fan-Out Bus (`plugins/obs-camsure/src/audio-feed-bus.hpp`):**

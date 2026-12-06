@@ -55,9 +55,14 @@ import com.camsure.profiler.phase3.CameraToEncoderExperiment
 import com.camsure.profiler.phase3.DirectModePlan
 import com.camsure.profiler.phase3.ExperimentSnapshot
 import com.camsure.profiler.phase3.RuntimeExperimentReportJson
+import com.camsure.profiler.phase3.VideoCodecId
+import com.camsure.profiler.phase3.VideoCodecPreference
+import com.camsure.profiler.phase3.VideoDynamicRange
+import com.camsure.profiler.phase3.resolveEffectiveCodecAndRange
 import com.camsure.profiler.phase4.DiscoveredReceiver
 import com.camsure.profiler.phase4.FixedReceiverEndpoint
 import com.camsure.profiler.phase4.NsdReceiverDiscovery
+import com.camsure.profiler.phase4.rankLanTransport
 import com.camsure.profiler.session.ProfilerSession
 import com.camsure.profiler.session.ProfilerSnapshot
 import java.io.OutputStreamWriter
@@ -98,8 +103,11 @@ class MainActivity : Activity() {
     private lateinit var reportText: TextView
     private lateinit var content: LinearLayout
     private lateinit var phase3Routes: Spinner
-    private lateinit var highResolutionTrial: android.widget.CompoundButton
+    private lateinit var videoCodecSpinner: Spinner
+    private lateinit var hdrSwitch: android.widget.Switch
     private lateinit var exact1080Trial: android.widget.CompoundButton
+    private var routeSupportsHlg10 = false
+    private var phoneSupportsHevc = false
     private lateinit var phase4DiscoveredReceivers: Spinner
     private lateinit var phase4ReceiverIp: EditText
     private lateinit var phase4DiscoveryButton: Button
@@ -259,10 +267,7 @@ class MainActivity : Activity() {
         if (wirelessRecovery != null) return
         // Reject unsupported modes before interrupting the working stream.
         val supported = try {
-            CameraEncoderExperimentDiscovery.discoverDirectModes(this, route,
-                include4k = highResolutionTrial.isChecked && !exact1080Trial.isChecked,
-                trial1080 = exact1080Trial.isChecked,
-                bitratePresetBps = selectedBitratePreset().bitrateBps).any {
+            discoverPlansForRoute(route).any {
                 it.width == phase3Snapshot.width && it.height == phase3Snapshot.height
             }
         } catch (_: Exception) { false }
@@ -1288,7 +1293,6 @@ class MainActivity : Activity() {
         applySettingsTheme()
         phase4ReceiverIp.setText(prefs.getString("address", ""))
         usbPort.setText(prefs.getString("port", "5004"))
-        highResolutionTrial.isChecked = prefs.getBoolean("experimental4k", false)
         exact1080Trial.isChecked = prefs.getBoolean("exact1080", false)
         usbMode.isChecked = prefs.getBoolean("usb", false)
         selectedControls = defaultRouteControls()
@@ -1427,31 +1431,93 @@ class MainActivity : Activity() {
         ensurePreview()
     }
 
+    private fun selectedVideoCodecPreference(): VideoCodecPreference =
+        if (::videoCodecSpinner.isInitialized) VideoCodecPreference.entries.getOrElse(videoCodecSpinner.selectedItemPosition) { VideoCodecPreference.AUTO }
+        else VideoCodecPreference.fromId(prefs.getString("video_codec", null))
+
+    private fun discoverPlansForRoute(route: CameraRoute): List<DirectModePlan> {
+        phoneSupportsHevc = CameraEncoderExperimentDiscovery.supportsCodec(VideoCodecId.HEVC)
+        routeSupportsHlg10 = CameraEncoderExperimentDiscovery.supportsHlg10(this, route)
+        val receiverSupportsHevc = selectedDiscoveredReceiver?.supportsHevc ?: true
+        val hdrWanted = ::hdrSwitch.isInitialized && hdrSwitch.isChecked && routeSupportsHlg10 && phoneSupportsHevc && receiverSupportsHevc
+        val pref = selectedVideoCodecPreference()
+        val presetBps = selectedBitratePreset().bitrateBps
+        val trial1080 = ::exact1080Trial.isInitialized && exact1080Trial.isChecked
+        val include4k = !trial1080
+
+        if (hdrWanted) {
+            return CameraEncoderExperimentDiscovery.discoverDirectModes(
+                this, route, include4k = include4k, trial1080 = trial1080,
+                bitratePresetBps = presetBps, codec = VideoCodecId.HEVC, dynamicRange = VideoDynamicRange.HLG10
+            )
+        }
+        val h264Plans = CameraEncoderExperimentDiscovery.discoverDirectModes(
+            this, route, include4k = include4k, trial1080 = trial1080,
+            bitratePresetBps = presetBps, codec = VideoCodecId.H264, dynamicRange = VideoDynamicRange.SDR
+        )
+        if (pref == VideoCodecPreference.H264 || !phoneSupportsHevc || !receiverSupportsHevc) {
+            return h264Plans
+        }
+        val hevcPlans = CameraEncoderExperimentDiscovery.discoverDirectModes(
+            this, route, include4k = include4k, trial1080 = trial1080,
+            bitratePresetBps = presetBps, codec = VideoCodecId.HEVC, dynamicRange = VideoDynamicRange.SDR
+        )
+        if (pref == VideoCodecPreference.HEVC) {
+            return if (hevcPlans.isNotEmpty()) hevcPlans else h264Plans
+        }
+        val allSizes = (h264Plans + hevcPlans).distinctBy { it.width to it.height }
+            .sortedByDescending { it.width.toLong() * it.height }
+        return allSizes.flatMap { sizePlan ->
+            val (effectiveCodec, _) = resolveEffectiveCodecAndRange(
+                preference = pref,
+                width = sizePlan.width,
+                height = sizePlan.height,
+                hdrRequested = false,
+                phoneSupportsHevc = phoneSupportsHevc,
+                phoneSupportsHlg10 = routeSupportsHlg10,
+                receiverSupportsHevc = receiverSupportsHevc
+            )
+            val preferred = (if (effectiveCodec == VideoCodecId.HEVC) hevcPlans else h264Plans)
+                .filter { it.width == sizePlan.width && it.height == sizePlan.height }
+            if (preferred.isNotEmpty()) preferred
+            else (h264Plans + hevcPlans).filter { it.width == sizePlan.width && it.height == sizePlan.height }
+        }
+    }
+
     private fun refreshPhase3Plans(route: CameraRoute?) {
         if (isStreamActive()) return
         selectedCameraRoute = route
         if (route == null) {
             directModePlans = emptyList()
+            routeSupportsHlg10 = false
             phase3PlanMessage = "Select a Camera2 route."
             return
         }
         try {
-            directModePlans = CameraEncoderExperimentDiscovery.discoverDirectModes(this, route,
-                include4k = highResolutionTrial.isChecked && !exact1080Trial.isChecked,
-                trial1080 = exact1080Trial.isChecked,
-                bitratePresetBps = selectedBitratePreset().bitrateBps)
+            val prevSelection = directModePlans.distinctBy { it.width to it.height }.getOrNull(modes.selectedItemPosition)
+            directModePlans = discoverPlansForRoute(route)
             val choices = directModePlans.distinctBy { it.width to it.height }
             modes.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item,
-                choices.map { "${it.width}×${it.height} · 30 fps" + if (it.width > 1920) " · Experimental" else "" })
-            modes.setSelection(choices.indexOfFirst { "${it.width}x${it.height}" == prefs.getString("resolution", "") }.coerceAtLeast(0))
-            val summary = directModePlans
-                .distinctBy { it.width to it.height }
-                .joinToString { it.width.toString() + "×" + it.height + "@30" }
+                choices.map {
+                    "${it.width}×${it.height} · 30 fps · ${it.codec.label}" +
+                        if (it.dynamicRange == VideoDynamicRange.HLG10) " · HDR" else ""
+                })
+            val preferredKey = prevSelection?.let { "${it.width}x${it.height}" }
+                ?: prefs.getString("resolution", "").orEmpty()
+            val selectedIndex = if (preferredKey.isNotEmpty()) {
+                choices.indexOfFirst { "${it.width}x${it.height}" == preferredKey }.let {
+                    if (it >= 0) it else choices.indexOfFirst { c -> c.width == 1920 && c.height == 1080 }
+                }
+            } else {
+                choices.indexOfFirst { it.width == 1920 && it.height == 1080 }
+            }.coerceAtLeast(0)
+            modes.setSelection(selectedIndex)
+            val summary = choices.joinToString { "${it.width}×${it.height}@30 (${it.codec.label}${if (it.dynamicRange == VideoDynamicRange.HLG10) " HDR" else ""})" }
             val notes = directModePlans.firstOrNull()?.diagnosticNotes.orEmpty()
             phase3PlanMessage = if (summary.isBlank()) {
                     CameraEncoderExperimentDiscovery.noDirectModeNotes(this, route).joinToString("\n")
                 } else {
-                    "Direct hardware H.264 modes for this route: " + summary +
+                    "Direct hardware modes for this route: " + summary +
                         if (notes.isEmpty()) "" else "\n" + notes.joinToString("\n")
                 }
             if (phase3Snapshot.finishedAt == null) {
@@ -1615,7 +1681,7 @@ class MainActivity : Activity() {
             } else if (snapshot.isTerminal) clearWirelessRecovery()
             phase3PlanMessage = when (snapshot.state) {
                 "running" -> if (normalRun) "Continuous streaming; stop when finished." else if (snapshot.transport != null) {
-                    "The ten-minute RTP/H.264 run is active for " + snapshot.transport.destination + "."
+                    "The ten-minute RTP/${snapshot.videoCodec} run is active for " + snapshot.transport.destination + "."
                 } else "The five-minute direct-surface run is active."
                 "stopping" -> "The encoder is draining final output."
                 "completed", "stopped", "failed" -> "Export the runtime JSON before starting another run."
@@ -1772,11 +1838,6 @@ class MainActivity : Activity() {
             setSelection(BitratePreset.entries.indexOf(saved).coerceAtLeast(0))
         }
         panel.addView(bitrateSpinner, matchWrap())
-        highResolutionTrial = android.widget.Switch(this).apply {
-            text = "Experimental 4K · may stutter"
-            setOnCheckedChangeListener { _, _ -> refreshPhase3Plans(selectedCameraRoute); renderPhase3(); saveSettings() }
-        }
-        panel.addView(highResolutionTrial, matchWrap())
         exact1080Trial = android.widget.Switch(this).apply {
             text = "Try unverified 1080p"
             setOnCheckedChangeListener { _, _ -> refreshPhase3Plans(selectedCameraRoute); renderPhase3(); saveSettings() }
@@ -1894,7 +1955,11 @@ class MainActivity : Activity() {
 
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 val choice = parent?.getItemAtPosition(position) as? ReceiverChoice
+                val previous = selectedDiscoveredReceiver
                 selectedDiscoveredReceiver = choice?.receiver
+                if (previous?.supportsHevc != selectedDiscoveredReceiver?.supportsHevc) {
+                    refreshPhase3Plans(selectedCameraRoute)
+                }
                 renderPhase3()
                 saveSettings()
             }
@@ -2060,6 +2125,35 @@ class MainActivity : Activity() {
                 }
             }
         }
+        videoCodecSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+                VideoCodecPreference.entries.map { it.label })
+            val saved = VideoCodecPreference.fromId(prefs.getString("video_codec", null))
+            setSelection(VideoCodecPreference.entries.indexOf(saved).coerceAtLeast(0))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    if (settingsLoaded && !isStreamActive()) {
+                        refreshPhase3Plans(selectedCameraRoute)
+                        renderPhase3()
+                    }
+                    saveSettings()
+                }
+            }
+        }
+        hdrSwitch = android.widget.Switch(this).apply {
+            text = "HDR (10-bit HLG · HEVC)"
+            isChecked = prefs.getBoolean("video_hdr", false)
+            setOnCheckedChangeListener { _, _ ->
+                if (settingsLoaded && !isStreamActive()) {
+                    refreshPhase3Plans(selectedCameraRoute)
+                    renderPhase3()
+                }
+                saveSettings()
+            }
+        }
+        addSettingsField(camera, "Video codec", videoCodecSpinner)
+        addSettingsSwitch(camera, hdrSwitch)
         addSettingsField(camera, "Video bitrate", bitrateSpinner)
         adaptiveBitrateSwitch = android.widget.Switch(this).apply {
             text = "Adaptive wireless bitrate"
@@ -2169,9 +2263,8 @@ class MainActivity : Activity() {
         screenSavingDelay.onItemSelectedListener = screenSelection
 
         // Trials remain opt-in, beneath the existing Diagnostics entry point.
-        diagnostics.addView(highResolutionTrial, 0, matchWrap())
-        diagnostics.addView(exact1080Trial, 1, matchWrap())
-        diagnostics.addView(settingsLabel("Experimental modes may fail. 4K is unqualified; exact 1080p applies only to 1080p. Leave the PC unset for capture-only tests."), 2, matchWrap(dp(6)))
+        diagnostics.addView(exact1080Trial, 0, matchWrap())
+        diagnostics.addView(settingsLabel("Experimental modes may fail. Try unverified 1080p applies only to 1080p. Leave the PC unset for capture-only tests."), 1, matchWrap(dp(6)))
         val diagnosticsCard = settingsSection(panel, "Diagnostics")
         (diagnostics.parent as? android.view.ViewGroup)?.removeView(diagnostics)
         diagnostics.visibility = View.VISIBLE
@@ -2521,6 +2614,9 @@ class MainActivity : Activity() {
         if (isStreamActive()) { phase4DiscoveryStatus.text = message; return }
         selectedDiscoveredReceiver = receivers.firstOrNull { it.identity == previousName }
             ?: receivers.singleOrNull()?.takeIf { previousName == null && (it.slotId == null || it.availability == 0) }
+        if (previous?.supportsHevc != selectedDiscoveredReceiver?.supportsHevc) {
+            refreshPhase3Plans(selectedCameraRoute)
+        }
         setReceiverChoices(receivers, selectedDiscoveredReceiver)
         selectedDiscoveredReceiver?.let { prefs.edit().putString("wirelessSlot", it.identity).apply() }
         phase4DiscoveryStatus.text = message
@@ -2542,7 +2638,6 @@ class MainActivity : Activity() {
         val active = isStreamActive()
         val reconnecting = isWirelessReconnecting()
         phase3Routes.isEnabled = !active && cameraRoutes.isNotEmpty()
-        highResolutionTrial.isEnabled = !active
         exact1080Trial.isEnabled = !active
         phase4DiscoveredReceivers.isEnabled = !active && discoveredReceivers.isNotEmpty()
         phase4DiscoveryButton.text = if (receiverDiscovery?.isRunning == true) "Searching automatically" else "Retry search"
@@ -2568,6 +2663,9 @@ class MainActivity : Activity() {
         phase3StatusText.text = listOf(phase3Snapshot.message, phase3PlanMessage, exportReminder)
             .filter { it.isNotBlank() }.distinct().joinToString("\n")
         modes.isEnabled = !active
+        if (::videoCodecSpinner.isInitialized) videoCodecSpinner.isEnabled = !active
+        val receiverSupportsHevc = selectedDiscoveredReceiver?.supportsHevc ?: true
+        if (::hdrSwitch.isInitialized) hdrSwitch.isEnabled = !active && routeSupportsHlg10 && phoneSupportsHevc && receiverSupportsHevc
         if (::bitrateSpinner.isInitialized) bitrateSpinner.isEnabled = !active
         if (::adaptiveBitrateSwitch.isInitialized) adaptiveBitrateSwitch.isEnabled = !active
         if (::microphoneEnabled.isInitialized) {
@@ -2600,10 +2698,17 @@ class MainActivity : Activity() {
             if (!reconnecting && phase3Snapshot.state == "failed") settingsNotice.append("\n${phase3Snapshot.message}")
             else if (!reconnecting && (phase3PlanMessage.startsWith("Enter") || phase3PlanMessage.startsWith("USB not ready") || phase3PlanMessage.startsWith("Wireless not ready") || phase3PlanMessage.startsWith("No direct")))
                 settingsNotice.append("\n$phase3PlanMessage")
+            val receiverHevcOk = selectedDiscoveredReceiver?.supportsHevc ?: true
             resolutionHint.text = if (directModePlans.isEmpty()) "No supported modes. Check Diagnostics."
                 else if (directModePlans.first().cameraAdvertises1080p && directModePlans.none { it.width == 1920 && it.height == 1080 })
                     "1080p lacks encoder support. Trial in Diagnostics."
-                else "Experimental modes are in Diagnostics."
+                else if (::hdrSwitch.isInitialized && hdrSwitch.isChecked && (!routeSupportsHlg10 || !phoneSupportsHevc))
+                    "HDR (10-bit HLG) is unavailable on this camera/device; using 8-bit SDR."
+                else if (!receiverHevcOk)
+                    "Selected receiver advertises H.264 only; using 8-bit H.264."
+                else if (routeSupportsHlg10 && phoneSupportsHevc)
+                    "4K & HDR (10-bit HLG) supported by this camera."
+                else "8-bit SDR modes supported (HDR unavailable on this camera)."
         }
         refreshAudioMeterLoop()
         renderStageSettingsControls()
@@ -2777,7 +2882,9 @@ class MainActivity : Activity() {
             .putBoolean("microphoneEnabled", microphoneEnabled.isChecked)
             .putBoolean("microphoneMuted", microphoneMuted.isChecked)
             .putBoolean("microphoneMusic", microphoneMusic.isChecked)
-            .putBoolean("experimental4k", highResolutionTrial.isChecked).putBoolean("exact1080", exact1080Trial.isChecked)
+            .putBoolean("exact1080", exact1080Trial.isChecked)
+        if (::videoCodecSpinner.isInitialized) editor.putString("video_codec", selectedVideoCodecPreference().id)
+        if (::hdrSwitch.isInitialized) editor.putBoolean("video_hdr", hdrSwitch.isChecked)
         inputChoices.getOrNull(microphoneInputs.selectedItemPosition - 1)?.let { editor.putString("microphoneInput", it.key) }
         if (address.isBlank() || FixedReceiverEndpoint.parseIPv4(address) != null) editor.putString("address", address)
         usbPort.text.toString().toIntOrNull()?.takeIf { it in 1..65535 }?.let { editor.putString("port", it.toString()) }
@@ -3020,12 +3127,17 @@ class MainActivity : Activity() {
     private fun startLanMonitor(endpoint: FixedReceiverEndpoint) {
         stopLanMonitor()
         val cm = getSystemService(android.net.ConnectivityManager::class.java)
-        val selected = endpoint.network ?: cm.allNetworks.firstOrNull { network ->
-            val caps = cm.getNetworkCapabilities(network)
-            caps != null && (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
-                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)) &&
-                cm.getLinkProperties(network)?.routes?.any { it.matches(endpoint.address) } == true
-        }
+        val selected = endpoint.network ?: cm.allNetworks.mapNotNull { network ->
+            val caps = cm.getNetworkCapabilities(network) ?: return@mapNotNull null
+            val rank = rankLanTransport(
+                isEthernet = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET),
+                isWifi = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI),
+                isVpn = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)
+            )
+            if (rank == Int.MAX_VALUE) return@mapNotNull null
+            val matched = cm.getLinkProperties(network)?.routes?.any { it.matches(endpoint.address) } == true
+            if (matched) network to rank else null
+        }.minByOrNull { it.second }?.first
         val owner = phase3Experiment
         if (selected == null) { owner?.stopForLinkLoss(); return }
         val localAddresses = cm.getLinkProperties(selected)?.linkAddresses

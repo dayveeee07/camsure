@@ -11,7 +11,7 @@ using namespace std::chrono_literals;
 
 namespace camsure::wireless {
 namespace {
-constexpr size_t max_access_unit = 2 * 1024 * 1024;
+constexpr size_t max_access_unit = 4 * 1024 * 1024;
 constexpr size_t max_parameter_set = 64 * 1024;
 
 uint16_t be16(const uint8_t *p) { return uint16_t((uint16_t(p[0]) << 8) | p[1]); }
@@ -29,6 +29,7 @@ unsigned popcount16(uint16_t v)
 }
 
 struct Packet {
+ VideoCodec codec;
  const uint8_t *payload;
  size_t size;
  uint16_t sequence;
@@ -39,8 +40,11 @@ struct Packet {
 
 std::optional<Packet> parse_rtp(const uint8_t *data, size_t size)
 {
- if (size < 12 || size > max_datagram || data[0] >> 6 != 2 || (data[1] & 127) != 96)
+ if (size < 12 || size > max_datagram || data[0] >> 6 != 2)
   return {};
+ const int pt = data[1] & 127;
+ if (pt != 96 && pt != 97) return {};
+ const VideoCodec codec = pt == 97 ? VideoCodec::HEVC : VideoCodec::H264;
  size_t offset = 12 + size_t(data[0] & 15) * 4;
  if (offset >= size) return {};
  if (data[0] & 0x20) {
@@ -48,7 +52,7 @@ std::optional<Packet> parse_rtp(const uint8_t *data, size_t size)
   if (!padding || padding >= size - offset) return {};
   size -= padding;
  }
- Packet packet{nullptr, 0, be16(data + 2), be32(data + 4), (data[1] & 0x80) != 0, {}};
+ Packet packet{codec, nullptr, 0, be16(data + 2), be32(data + 4), (data[1] & 0x80) != 0, {}};
  if (data[0] & 0x10) {
   if (size - offset < 4) return {};
   const auto profile = be16(data + offset);
@@ -129,8 +133,9 @@ std::optional<std::array<uint8_t, lease_message_size>> Slot::reply(
 
 bool Slot::accepts(const uint8_t *data, size_t size, uint32_t peer) const
 {
+ const int pt = size >= 12 ? (data[1] & 127) : 0;
  return size >= 12 && size <= max_datagram && data[0] >> 6 == 2 &&
-  (data[1] & 127) == 96 && owns_stream(peer, be32(data + 8));
+  (pt == 96 || pt == 97) && owns_stream(peer, be32(data + 8));
 }
 
 bool Slot::owns_peer(uint32_t peer) const
@@ -225,16 +230,25 @@ std::optional<NackRequest> parse_nack_request(const uint8_t *data, size_t size)
  return out;
 }
 
-void H264Reassembler::begin(uint32_t value, std::optional<int64_t> pts, Time now)
+void H264Reassembler::begin(VideoCodec codec, uint32_t value, std::optional<int64_t> pts, Time now)
 {
  if (timestamp && !closed) {
   waiting_for_keyframe = true;
   if (last_sequence) keyframe_needed = true;
  }
+ if (active_codec != codec) {
+  active_codec = codec;
+  vps.clear();
+  sps.clear();
+  pps.clear();
+  waiting_for_keyframe = true;
+ }
+ unit_codec = codec;
  timestamp = value;
  source_pts = pts;
  started = now;
  bytes.clear();
+ unit_vps.clear();
  unit_sps.clear();
  unit_pps.clear();
  fragment.reset();
@@ -251,6 +265,25 @@ bool H264Reassembler::append(const uint8_t *data, size_t size)
 bool H264Reassembler::finish_nal(size_t offset)
 {
  const auto length = bytes.size() - offset - 4;
+ if (unit_codec == VideoCodec::HEVC) {
+  if (length < 2) return false;
+  const uint8_t b0 = bytes[offset + 4];
+  const int type = (b0 >> 1) & 0x3f;
+  if ((b0 & 0x80) || type > 47) return false;
+  if (type == 32 || type == 33 || type == 34) {
+   if (length > max_parameter_set) return false;
+   auto &parameter_set = type == 32 ? unit_vps : type == 33 ? unit_sps : unit_pps;
+   parameter_set.assign(bytes.data() + offset + 4, bytes.data() + bytes.size());
+   // VideoToolbox receives these out of band in the HEVC format description.
+   bytes.resize(offset);
+   return true;
+  }
+  keyframe = keyframe || (type >= 16 && type <= 21);
+  has_picture = has_picture || type <= 31;
+  for (size_t i = 0; i < 4; ++i)
+   bytes[offset + i] = uint8_t(length >> (24 - 8 * i));
+  return true;
+ }
  const uint8_t header = bytes[offset + 4];
  const int type = header & 31;
  if (header & 0x80 || type < 1 || type > 23) return false;
@@ -277,6 +310,11 @@ bool H264Reassembler::add_nal(const uint8_t *data, size_t size)
 }
 
 bool H264Reassembler::payload(const uint8_t *data, size_t size)
+{
+ return unit_codec == VideoCodec::HEVC ? payload_hevc(data, size) : payload_h264(data, size);
+}
+
+bool H264Reassembler::payload_h264(const uint8_t *data, size_t size)
 {
  if (data[0] & 0x80) return false;
  const int type = data[0] & 31;
@@ -311,6 +349,44 @@ bool H264Reassembler::payload(const uint8_t *data, size_t size)
  return offset > 1 && offset == size;
 }
 
+bool H264Reassembler::payload_hevc(const uint8_t *data, size_t size)
+{
+ if (size < 2 || (data[0] & 0x80)) return false;
+ const int type = (data[0] >> 1) & 0x3f;
+ if (type == 49) {
+  if (size < 4) return false;
+  const uint8_t fu = data[2];
+  const bool start = (fu & 0x80) != 0, end = (fu & 0x40) != 0;
+  const uint8_t nal_type = fu & 0x3f;
+  if ((start && end) || nal_type >= 48) return false;
+  const uint8_t orig_b0 = uint8_t((data[0] & 0x81) | (nal_type << 1));
+  const uint8_t orig_b1 = data[1];
+  if (start) {
+   if (fragment) return false;
+   fragment = bytes.size();
+   const uint8_t prefix[]{0, 0, 0, 0, orig_b0, orig_b1};
+   if (!append(prefix, sizeof(prefix))) return false;
+  } else if (!fragment || bytes[*fragment + 4] != orig_b0 || bytes[*fragment + 5] != orig_b1) return false;
+  if (!append(data + 3, size - 3)) return false;
+  if (end) {
+   const auto offset = *fragment;
+   fragment.reset();
+   return finish_nal(offset);
+  }
+  return true;
+ }
+ if (fragment) return false;
+ if (type != 48) return add_nal(data, size);
+ size_t offset = 2;
+ while (size - offset >= 2) {
+  const size_t length = be16(data + offset);
+  offset += 2;
+  if (length < 2 || length > size - offset || !add_nal(data + offset, length)) return false;
+  offset += length;
+ }
+ return offset > 2 && offset == size;
+}
+
 std::optional<AccessUnit> H264Reassembler::finish()
 {
  closed = true;
@@ -319,10 +395,11 @@ std::optional<AccessUnit> H264Reassembler::finish()
   if (last_sequence) keyframe_needed = true;
   return {};
  }
+ if (!unit_vps.empty()) vps = std::move(unit_vps);
  if (!unit_sps.empty()) sps = std::move(unit_sps);
  if (!unit_pps.empty()) pps = std::move(unit_pps);
- if (!has_picture || (waiting_for_keyframe && !keyframe) ||
-     (keyframe && (sps.empty() || pps.empty()))) return {};
+ const bool have_params = unit_codec == VideoCodec::HEVC ? (!vps.empty() && !sps.empty() && !pps.empty()) : (!sps.empty() && !pps.empty());
+ if (!has_picture || (waiting_for_keyframe && !keyframe) || (keyframe && !have_params)) return {};
  if (source_pts) {
   rtp_pts_us = *source_pts;
  } else if (clock_origin) {
@@ -344,8 +421,9 @@ std::optional<AccessUnit> H264Reassembler::finish()
   return {};
  }
  last_pts = pts;
- AccessUnit unit{std::move(bytes), {}, {}, pts, keyframe, waiting_for_keyframe};
+ AccessUnit unit{unit_codec, std::move(bytes), {}, {}, {}, pts, keyframe, waiting_for_keyframe};
  if (keyframe) {
+  unit.vps = vps;
   unit.sps = sps;
   unit.pps = pps;
   keyframe_needed = false;
@@ -377,9 +455,9 @@ std::optional<AccessUnit> H264Reassembler::receive(const uint8_t *data, size_t s
  const uint16_t distance = last_sequence ? uint16_t(packet->sequence - *last_sequence) : 1;
  if (!distance || distance >= 0x8000) return {};
  last_sequence = packet->sequence;
- if (!timestamp || *timestamp != packet->timestamp) begin(packet->timestamp, packet->pts, now);
+ if (!timestamp || *timestamp != packet->timestamp) begin(packet->codec, packet->timestamp, packet->pts, now);
  if (closed) return {};
- if (distance > 1 || source_pts != packet->pts) {
+ if (distance > 1 || source_pts != packet->pts || unit_codec != packet->codec) {
   damaged = true;
   keyframe_needed = true;
  }
@@ -476,7 +554,7 @@ void RtpReorderBuffer::reset_stream(uint32_t ssrc, uint16_t initial_seq, Time no
 std::vector<AccessUnit> RtpReorderBuffer::push(H264Reassembler &reassembler, const uint8_t *data, size_t size, Time now)
 {
  std::vector<AccessUnit> out;
- if (!data || size < 12 || size > max_datagram || (data[0] >> 6) != 2 || (data[1] & 127) != 96) {
+ if (!data || size < 12 || size > max_datagram || (data[0] >> 6) != 2 || ((data[1] & 127) != 96 && (data[1] & 127) != 97)) {
   if (auto au = reassembler.receive(data, size, now)) out.push_back(std::move(*au));
   return out;
  }

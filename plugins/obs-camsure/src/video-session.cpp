@@ -57,7 +57,7 @@ VideoSession::VideoSession(obs_source_t *s, std::string name, std::shared_ptr<St
 VideoSession::~VideoSession() { stop.store(true); if (worker.joinable()) worker.join(); }
 uint64_t VideoSession::present()
 {
- if (clear_output.exchange(false)) { last_presented.store(0); obs_source_output_video(source, nullptr); }
+ if (clear_output.exchange(false)) { last_presented.store(0); obs_source_output_video2(source, nullptr); }
  std::optional<PendingFrame> pending;
  { std::lock_guard<std::mutex> lock(frame_mutex); pending.swap(latest); }
  if (!pending) return 0;
@@ -65,22 +65,46 @@ uint64_t VideoSession::present()
  max_frame_age.store(std::max(max_frame_age.load(), age));
  if (age > 100) { ++stale; return 0; }
  auto &frame = pending->frame;
- obs_source_frame output{};
+ obs_source_frame2 output{};
  output.width = frame.width; output.height = frame.height;
- if (frame.format == PixelFormat::NV12) {
+ switch (frame.format) {
+ case PixelFormat::NV12:
   output.format = VIDEO_FORMAT_NV12;
   output.data[0] = frame.data[0]; output.data[1] = frame.data[1];
   output.linesize[0] = frame.linesize[0]; output.linesize[1] = frame.linesize[1];
- } else {
+  break;
+ case PixelFormat::P010:
+  output.format = VIDEO_FORMAT_P010;
+  output.data[0] = frame.data[0]; output.data[1] = frame.data[1];
+  output.linesize[0] = frame.linesize[0]; output.linesize[1] = frame.linesize[1];
+  break;
+ case PixelFormat::I010:
+  output.format = VIDEO_FORMAT_I010;
+  output.data[0] = frame.data[0]; output.data[1] = frame.data[1]; output.data[2] = frame.data[2];
+  output.linesize[0] = frame.linesize[0]; output.linesize[1] = frame.linesize[1]; output.linesize[2] = frame.linesize[2];
+  break;
+ case PixelFormat::I420:
+ default:
   output.format = VIDEO_FORMAT_I420;
   output.data[0] = frame.data[0]; output.data[1] = frame.data[1]; output.data[2] = frame.data[2];
   output.linesize[0] = frame.linesize[0]; output.linesize[1] = frame.linesize[1]; output.linesize[2] = frame.linesize[2];
+  break;
  }
  output.timestamp = pending->obs_timestamp;
- video_format_get_parameters(frame.bt601 ? VIDEO_CS_601 : VIDEO_CS_709, frame.full_range ? VIDEO_RANGE_FULL : VIDEO_RANGE_PARTIAL, output.color_matrix, output.color_range_min, output.color_range_max);
- output.full_range = frame.full_range;
+ video_colorspace cs = VIDEO_CS_709;
+ video_trc trc = VIDEO_TRC_SRGB;
+ switch (frame.color_space) {
+ case VideoColorSpace::BT2020_HLG: cs = VIDEO_CS_2100_HLG; trc = VIDEO_TRC_HLG; break;
+ case VideoColorSpace::BT2020_PQ: cs = VIDEO_CS_2100_PQ; trc = VIDEO_TRC_PQ; break;
+ case VideoColorSpace::BT601: cs = VIDEO_CS_601; trc = VIDEO_TRC_SRGB; break;
+ case VideoColorSpace::BT709:
+ default: cs = VIDEO_CS_709; trc = VIDEO_TRC_SRGB; break;
+ }
+ output.range = frame.full_range ? VIDEO_RANGE_FULL : VIDEO_RANGE_PARTIAL;
+ output.trc = static_cast<uint8_t>(trc);
+ video_format_get_parameters_for_format(cs, output.range, output.format, output.color_matrix, output.color_range_min, output.color_range_max);
  const int64_t before = qpc();
- obs_source_output_video(source, &output); // libobs copies planes synchronously
+ obs_source_output_video2(source, &output); // libobs copies planes synchronously
  last_presented.store(os_gettime_ns());
  ++submitted; max_output_ms.store(std::max(max_output_ms.load(), milliseconds(qpc() - before)));
  return pending->session;
@@ -92,7 +116,7 @@ void VideoSession::run() noexcept
  uint32_t width = 0, height = 0;
  const int64_t began = qpc(); int64_t report = began;
  try {
-  auto decoder = make_h264_decoder();
+  auto decoder = make_video_decoder();
   std::string reported_backend, reported_format;
   while (!stop.load()) {
    const std::string path = "\\\\.\\pipe\\" + pipe_name;
@@ -109,7 +133,7 @@ void VideoSession::run() noexcept
    }
    decoder->reset(); ++resets;
    if (clock) clock->reset(); // a new IPC connection is a new playback epoch
-   bool waiting = true; uint64_t session = 0;
+   bool waiting = true; uint64_t session = 0; VideoCodec active_codec = VideoCodec::H264;
    std::vector<uint8_t> configuration;
    std::deque<std::pair<int64_t, int64_t>> pending_inputs;
    int64_t origin_pts = 0, last_pts = -1; uint64_t origin_obs = 0;
@@ -118,8 +142,9 @@ void VideoSession::run() noexcept
     if (!read_exact(pipe.value, header, sizeof(header), stop, qpc(), 1500)) break;
     const int64_t received = qpc();
     const uint32_t size = field<uint32_t>(header, 8), config_size = field<uint32_t>(header, 12), flags = field<uint32_t>(header, 16);
-    if (field<uint32_t>(header, 0) != 0x55415343 || field<uint32_t>(header, 4) != 1 || !size || size > 2 * 1024 * 1024 || config_size > 64 * 1024 || (flags & ~3u)) { ++errors; break; }
+    if (field<uint32_t>(header, 0) != 0x55415343 || field<uint32_t>(header, 4) != 1 || !size || size > 4 * 1024 * 1024 || config_size > 64 * 1024 || (flags & ~7u)) { ++errors; break; }
     EncodedVideoAccessUnit unit;
+    unit.codec = (flags & 4u) != 0 ? VideoCodec::HEVC : VideoCodec::H264;
     unit.session_id = field<uint64_t>(header, 24); unit.presentation_time_us = field<int64_t>(header, 32);
     unit.reconstructed_qpc = field<int64_t>(header, 40); unit.keyframe = (flags & 1) != 0; unit.discontinuity = (flags & 2) != 0;
     unit.annex_b.resize(size); unit.codec_configuration.resize(config_size);
@@ -127,11 +152,11 @@ void VideoSession::run() noexcept
     ++inputs;
     const double age = milliseconds(qpc() - unit.reconstructed_qpc);
     max_age = std::max(max_age, age);
-    if (unit.discontinuity || unit.session_id != session || (!unit.codec_configuration.empty() && configuration != unit.codec_configuration) || unit.presentation_time_us <= last_pts || age > 100 || age < 0) {
+    if (unit.discontinuity || unit.session_id != session || unit.codec != active_codec || (!unit.codec_configuration.empty() && configuration != unit.codec_configuration) || unit.presentation_time_us <= last_pts || age > 100 || age < 0) {
      decoder->reset(); ++resets; waiting = true;
      pending_inputs.clear();
      { std::lock_guard<std::mutex> lock(frame_mutex); latest.reset(); }
-     session = unit.session_id; last_pts = -1;
+     session = unit.session_id; active_codec = unit.codec; last_pts = -1;
      configuration = unit.codec_configuration;
     }
     if (age > 100 || age < 0 || unit.presentation_time_us < 0 || (waiting && (!unit.keyframe || unit.codec_configuration.empty()))) { ++drops; continue; }
@@ -144,10 +169,16 @@ void VideoSession::run() noexcept
      if (pending_inputs.size() >= 16) throw std::runtime_error("Decoder retained too many inputs");
      pending_inputs.emplace_back(unit.presentation_time_us, submit_time);
      decoder->submit(unit, [&](DecodedVideoFrame frame) {
-      const char *fmt = frame.format == PixelFormat::NV12 ? "NV12" : "I420";
-      if (reported_backend != decoder->backend() || reported_format != fmt) {
+      const char *fmt = frame.format == PixelFormat::NV12 ? "NV12"
+       : frame.format == PixelFormat::P010 ? "P010"
+       : frame.format == PixelFormat::I010 ? "I010" : "I420";
+      const char *cs = frame.color_space == VideoColorSpace::BT2020_HLG ? "HLG"
+       : frame.color_space == VideoColorSpace::BT2020_PQ ? "PQ"
+       : frame.color_space == VideoColorSpace::BT601 ? "BT601" : "BT709";
+      const std::string tag = std::string(active_codec == VideoCodec::HEVC ? "HEVC/" : "H264/") + fmt + "/" + cs;
+      if (reported_backend != decoder->backend() || reported_format != tag) {
        reported_backend = decoder->backend();
-       reported_format = fmt;
+       reported_format = tag;
        blog(LOG_INFO, "[CamSure] Decoder backend=%s format=%s pipe=%s", reported_backend.c_str(), reported_format.c_str(), pipe_name.c_str());
       }
       ++decoded;

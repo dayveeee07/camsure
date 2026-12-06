@@ -37,6 +37,11 @@ internal static class WirelessSlotSelfTest
         Check(Status(Request(2, 2)) == 2 && Status(Request(1)) == 2, "second phone cannot replace owner");
         var media = ReceiverSelfTest.Packet(1, 0, 0, [0x65, 0], true, true, 42);
         Check(slot.AcceptMedia(media, peer, now), "claimed SSRC accepted");
+        var hevcMedia = ReceiverSelfTest.HevcPacket(1, 0, 0, [0x26, 0x01, 0x11], true, true, 42);
+        Check(slot.AcceptMedia(hevcMedia, peer, now), "claimed HEVC PT=97 SSRC accepted");
+        var unknownPt = ReceiverSelfTest.Packet(1, 0, 0, [0x65, 0], true, true, 42);
+        unknownPt[1] = (byte)(98 | 128);
+        Check(!slot.AcceptMedia(unknownPt, peer, now), "unknown payload type PT=98 rejected");
         Check(!slot.AcceptMedia(media, IPAddress.Loopback, now), "wrong peer rejected");
         media[11] = 43; Check(!slot.AcceptMedia(media, peer, now), "wrong SSRC rejected");
         var pcm = ReplayTest.AudioPacket(42, 0, 0);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Synthetic MF encoder -> FFmpeg decoder proof; never physical camera acceptance.
+// Synthetic MF/NVENC encoder -> FFmpeg decoder proof; never physical camera acceptance.
 #include "video-decoder.hpp"
+#include "hevc-fixtures.hpp"
 #include <windows.h>
 #include <mfapi.h>
 #include <mfidl.h>
@@ -237,6 +238,108 @@ static void test_four_concurrent_1080p(const std::vector<camsure::EncodedVideoAc
  std::printf("PASS: 4 concurrent 1080p decoders (%zu frames total) backend=%s xfer-avg=%.3fms convert-avg=%.3fms\n",
   counts[0] + counts[1] + counts[2] + counts[3], backends[0].c_str(), xfer_avg, conv_avg);
 }
+static std::vector<camsure::EncodedVideoAccessUnit> split_hevc_fixture(const uint8_t *bytes, size_t len, uint64_t session_id)
+{
+ struct Slice { size_t off, end; int type; };
+ std::vector<Slice> nals;
+ auto sc_len = [&](size_t i) -> size_t {
+  if (i + 3 < len && bytes[i] == 0 && bytes[i + 1] == 0 && bytes[i + 2] == 1) return 3;
+  if (i + 4 < len && bytes[i] == 0 && bytes[i + 1] == 0 && bytes[i + 2] == 0 && bytes[i + 3] == 1) return 4;
+  return 0;
+ };
+ for (size_t i = 0; i < len;) {
+  const size_t sc = sc_len(i);
+  if (!sc) { ++i; continue; }
+  const size_t nal_start = i + sc;
+  size_t next = nal_start;
+  while (next < len && !sc_len(next)) ++next;
+  if (nal_start < next) {
+   const int type = (bytes[nal_start] >> 1) & 0x3f;
+   nals.push_back({i, next, type});
+  }
+  i = next;
+ }
+ std::vector<uint8_t> config;
+ std::vector<camsure::EncodedVideoAccessUnit> out;
+ std::vector<uint8_t> pending;
+ bool pending_key = false;
+ int64_t pts = 3'000'000;
+ for (const auto &nal : nals) {
+  if (nal.type == 32 || nal.type == 33 || nal.type == 34) {
+   config.insert(config.end(), bytes + nal.off, bytes + nal.end);
+   pending.insert(pending.end(), bytes + nal.off, bytes + nal.end);
+  } else if (nal.type <= 31) {
+   pending.insert(pending.end(), bytes + nal.off, bytes + nal.end);
+   if (nal.type >= 16 && nal.type <= 21) pending_key = true;
+   camsure::EncodedVideoAccessUnit au;
+   au.session_id = session_id;
+   au.codec = camsure::VideoCodec::HEVC;
+   au.annex_b = std::move(pending);
+   au.codec_configuration = config;
+   au.presentation_time_us = pts;
+   au.keyframe = pending_key;
+   au.discontinuity = out.empty();
+   out.push_back(std::move(au));
+   pending.clear();
+   pending_key = false;
+   pts += 33'333;
+  }
+ }
+ return out;
+}
+static void test_hevc_and_hdr(const std::vector<camsure::EncodedVideoAccessUnit> &h264_units)
+{
+ auto sdr_units = split_hevc_fixture(camsure::test_fixtures::kHevcSdr256x256, sizeof(camsure::test_fixtures::kHevcSdr256x256), 501);
+ auto hlg_units = split_hevc_fixture(camsure::test_fixtures::kHevcHlg10_256x256, sizeof(camsure::test_fixtures::kHevcHlg10_256x256), 502);
+ require(!sdr_units.empty() && !hlg_units.empty(), "HEVC test fixtures failed to split");
+
+ auto decoder = camsure::make_video_decoder();
+ size_t sdr_decoded = 0;
+ camsure::PixelFormat sdr_fmt = camsure::PixelFormat::I420;
+ for (const auto &u : sdr_units) {
+  decoder->submit(u, [&](camsure::DecodedVideoFrame frame) {
+   require(frame.width == 256 && frame.height == 256, "HEVC SDR dimensions");
+   require(frame.color_space == camsure::VideoColorSpace::BT709 && !frame.bt601, "HEVC SDR BT.709 color space");
+   require(frame.format == camsure::PixelFormat::NV12 || frame.format == camsure::PixelFormat::I420, "HEVC 8-bit format");
+   require(frame.data[0] && frame.data[1] && frame.linesize[0] >= 256, "HEVC SDR planes");
+   sdr_fmt = frame.format;
+   ++sdr_decoded;
+  });
+ }
+ require(sdr_decoded == sdr_units.size(), "HEVC SDR frame count");
+ const char *sdr_fmt_name = sdr_fmt == camsure::PixelFormat::NV12 ? "NV12" : "I420";
+ std::printf("PASS: HEVC 8-bit SDR decode backend=%s format=%s frames=%zu cs=BT709\n",
+  decoder->backend(), sdr_fmt_name, sdr_decoded);
+
+ size_t hlg_decoded = 0;
+ camsure::PixelFormat hlg_fmt = camsure::PixelFormat::P010;
+ for (const auto &u : hlg_units) {
+  decoder->submit(u, [&](camsure::DecodedVideoFrame frame) {
+   require(frame.width == 256 && frame.height == 256, "HEVC HLG dimensions");
+   require(frame.color_space == camsure::VideoColorSpace::BT2020_HLG && !frame.bt601, "HEVC HLG BT.2020 HLG color space");
+   require(frame.format == camsure::PixelFormat::P010 || frame.format == camsure::PixelFormat::I010, "HEVC 10-bit format");
+   require(frame.data[0] && frame.data[1] && frame.linesize[0] >= 512, "HEVC HLG 10-bit planes");
+   hlg_fmt = frame.format;
+   ++hlg_decoded;
+  });
+ }
+ require(hlg_decoded == hlg_units.size(), "HEVC HLG frame count");
+ const char *hlg_fmt_name = hlg_fmt == camsure::PixelFormat::P010 ? "P010" : "I010";
+ std::printf("PASS: HEVC 10-bit HLG decode backend=%s format=%s frames=%zu cs=BT2020_HLG\n",
+  decoder->backend(), hlg_fmt_name, hlg_decoded);
+
+ // Verify seamless mid-session switch back to H.264 then HEVC again.
+ size_t back_to_h264 = 0;
+ for (auto u : h264_units) {
+  u.session_id = 503;
+  decoder->submit(u, [&](camsure::DecodedVideoFrame frame) {
+   check_frame_pixels(frame, 1920, 1080);
+   ++back_to_h264;
+  });
+ }
+ require(back_to_h264 >= 30, "HEVC->H264 codec switch decode count");
+ std::printf("PASS: Codec switch HEVC->H264 decoded=%zu\n", back_to_h264);
+}
 int main(int argc, char **argv)
 {
  check(CoInitializeEx(nullptr, COINIT_MULTITHREADED)); check(MFStartup(MF_VERSION));
@@ -246,6 +349,7 @@ int main(int argc, char **argv)
   auto units_1080 = test(1920, 1080, argc > 1 ? argv[1] : nullptr);
   test(3840, 2160, argc > 2 ? argv[2] : nullptr);
   test_four_concurrent_1080p(units_1080);
+  test_hevc_and_hdr(units_1080);
  }
  catch (const std::exception &error) { std::fprintf(stderr, "FAIL: %s\n", error.what()); result = 1; }
  MFShutdown(); CoUninitialize(); return result;

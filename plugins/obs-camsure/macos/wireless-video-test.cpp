@@ -25,10 +25,10 @@ void expect(bool result, const char *message)
 }
 
 std::vector<uint8_t> rtp(uint16_t seq, uint32_t timestamp, bool marker, std::initializer_list<uint8_t> nal,
-                        std::optional<int64_t> pts = {})
+                        std::optional<int64_t> pts = {}, uint8_t payload_type = 96)
 {
  std::vector<uint8_t> data{
-  uint8_t(pts ? 0x90 : 0x80), uint8_t(marker ? 0xe0 : 0x60),
+  uint8_t(pts ? 0x90 : 0x80), uint8_t((payload_type & 0x7f) | (marker ? 0x80 : 0)),
   uint8_t(seq >> 8), uint8_t(seq), uint8_t(timestamp >> 24), uint8_t(timestamp >> 16), uint8_t(timestamp >> 8), uint8_t(timestamp),
   0x12, 0x34, 0x56, 0x78};
  if (pts) {
@@ -63,6 +63,8 @@ void leases()
  const auto media = rtp(1, 1234, true, {0x65, 1});
  expect(slot.accepts(media.data(), media.size(), peer) && !slot.accepts(media.data(), media.size(), second_peer),
         "Media must belong to the leased peer");
+ const auto hevc_media = rtp(2, 1234, true, {0x26, 0x01, 1}, {}, 97);
+ expect(slot.accepts(hevc_media.data(), hevc_media.size(), peer), "PT=97 HEVC must be accepted for leased peer");
  auto wrong_ssrc = media;
  wrong_ssrc[11]++;
  expect(!slot.accepts(wrong_ssrc.data(), wrong_ssrc.size(), peer), "Media SSRC must match the lease");
@@ -650,6 +652,51 @@ void audio_feed_bus()
  sub_b.reset();
  expect(bus.subscriber_count("uuid-a") == 0 && bus.subscriber_count("uuid-b") == 0, "AudioFeedBus channel cleanup");
 }
+
+void hevc_reassembly_and_nack()
+{
+ H264Reassembler rx;
+ const auto now = Time{};
+ auto hevc_rtp = [](uint16_t seq, uint32_t ts, bool marker, std::initializer_list<uint8_t> nal,
+                    std::optional<int64_t> pts = {}) {
+  return rtp(seq, ts, marker, nal, pts, 97);
+ };
+ // AP carrying VPS(32)=0x40,0x01, SPS(33)=0x42,0x01, PPS(34)=0x44,0x01 + FU IDR(19)=0x62,0x09 (LayerId=1,TID=1)
+ {
+  const auto ap = hevc_rtp(1, 0, false, {0x60, 0x01, 0, 3, 0x40, 0x01, 0xAA, 0, 3, 0x42, 0x01, 0xBB, 0, 3, 0x44, 0x01, 0xCC}, 100000);
+  expect(!rx.receive(ap.data(), ap.size(), now), "AP params alone should not emit AU");
+ }
+ {
+  const auto fu1 = hevc_rtp(2, 0, false, {0x62, 0x09, 0x93, 0x11, 0x22}, 100000);
+  expect(!rx.receive(fu1.data(), fu1.size(), now), "Before HEVC FU end");
+ }
+ const auto fu2 = hevc_rtp(3, 0, true, {0x62, 0x09, 0x53, 0x33, 0x44}, 100000);
+ auto idr = rx.receive(fu2.data(), fu2.size(), now);
+ expect(idr && idr->codec == VideoCodec::HEVC && idr->keyframe && idr->discontinuity && idr->pts_us == 100000, "HEVC FU IDR");
+ expect(idr->vps == std::vector<uint8_t>({0x40, 0x01, 0xAA}) &&
+        idr->sps == std::vector<uint8_t>({0x42, 0x01, 0xBB}) &&
+        idr->pps == std::vector<uint8_t>({0x44, 0x01, 0xCC}), "HEVC VPS/SPS/PPS extracted");
+ const std::vector<uint8_t> expected_hvcc{0, 0, 0, 6, 0x26, 0x09, 0x11, 0x22, 0x33, 0x44};
+ expect(idr->avcc == expected_hvcc, "Length-prefixed HVCC bytes preserving LayerId/TID");
+
+ // Reorder + NACK repair on PT=97
+ H264Reassembler rx2;
+ RtpReorderBuffer reorder(LatencyProfile::Balanced);
+ auto pkt1 = hevc_rtp(1, 0, false, {0x40, 0x01, 0x01}, 200000);
+ auto pkt2 = hevc_rtp(2, 0, false, {0x42, 0x01, 0x02}, 200000);
+ auto pkt3 = hevc_rtp(3, 0, false, {0x44, 0x01, 0x03}, 200000);
+ auto pkt4 = hevc_rtp(4, 0, true, {0x26, 0x01, 0x04}, 200000);
+ expect(reorder.push(rx2, pkt1.data(), pkt1.size(), now).empty(), "Initial PT=97 packet");
+ expect(reorder.consume_nack_or_telemetry(0x12345678u, now).has_value(), "PT=97 greeting");
+ expect(reorder.push(rx2, pkt3.data(), pkt3.size(), now + 4ms).empty(), "Buffered seq 3");
+ expect(reorder.push(rx2, pkt4.data(), pkt4.size(), now + 5ms).empty(), "Buffered seq 4");
+ const auto nack = reorder.consume_nack_or_telemetry(0x12345678u, now + 7ms);
+ expect(nack.has_value(), "PT=97 NACK emitted");
+ const auto parsed_nack = parse_nack_request(nack->data(), nack->size());
+ expect(parsed_nack && parsed_nack->missing == std::vector<uint16_t>({2}), "PT=97 NACK missing seq 2");
+ const auto repaired = reorder.push(rx2, pkt2.data(), pkt2.size(), now + 9ms);
+ expect(repaired.size() == 1 && repaired[0].codec == VideoCodec::HEVC && reorder.nack_repaired() == 1, "PT=97 NACK repair");
+}
 }
 
 int main()
@@ -666,7 +713,8 @@ int main()
   dock_model();
   scene_overrides();
   audio_feed_bus();
-  std::cout << "CamSure wireless lease, H.264, CSKF, CSNK, CSC2, PCM, Opus/FEC, dock model, scene overrides, and audio feed bus passed\n";
+  hevc_reassembly_and_nack();
+  std::cout << "CamSure wireless lease, H.264/HEVC, CSKF, CSNK, CSC2, PCM, Opus/FEC, dock model, scene overrides, and audio feed bus passed\n";
  } catch (const std::exception &error) {
   std::cerr << error.what() << '\n';
   return 1;

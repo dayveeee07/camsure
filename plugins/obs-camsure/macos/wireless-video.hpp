@@ -19,6 +19,7 @@ constexpr size_t keyframe_request_size = 24;
 constexpr size_t nack_request_size = 24;
 
 enum class LatencyProfile { UltraLow, Balanced, Stable };
+enum class VideoCodec { H264, HEVC };
 
 std::array<uint8_t, keyframe_request_size> make_keyframe_request(
  uint32_t ssrc, uint32_t sequence, uint8_t reason = 1);
@@ -62,8 +63,9 @@ private:
 };
 
 struct AccessUnit {
+ VideoCodec codec = VideoCodec::H264;
  std::vector<uint8_t> avcc;
- std::vector<uint8_t> sps, pps;
+ std::vector<uint8_t> vps, sps, pps;
  int64_t pts_us = 0;
  bool keyframe = false;
  bool discontinuity = false;
@@ -78,8 +80,10 @@ public:
   uint32_t ssrc, Time now, bool force_decode_error = false);
 
 private:
- void begin(uint32_t timestamp, std::optional<int64_t> pts, Time now);
+ void begin(VideoCodec codec, uint32_t timestamp, std::optional<int64_t> pts, Time now);
  bool payload(const uint8_t *data, size_t size);
+ bool payload_h264(const uint8_t *data, size_t size);
+ bool payload_hevc(const uint8_t *data, size_t size);
  bool add_nal(const uint8_t *data, size_t size);
  bool append(const uint8_t *data, size_t size);
  bool finish_nal(size_t offset);
@@ -89,13 +93,14 @@ private:
  std::optional<int64_t> source_pts, last_pts;
  int64_t rtp_pts_us = 0;
  Time started;
+ VideoCodec active_codec = VideoCodec::H264, unit_codec = VideoCodec::H264;
  bool waiting_for_keyframe = true, damaged = false, closed = false;
  bool keyframe = false, has_picture = false;
  bool keyframe_needed = false;
  std::optional<Time> last_keyframe_request;
  uint32_t keyframe_sequence = 0;
  std::optional<size_t> fragment;
- std::vector<uint8_t> bytes, unit_sps, unit_pps, sps, pps;
+ std::vector<uint8_t> bytes, unit_vps, unit_sps, unit_pps, vps, sps, pps;
 };
 
 // Bounded RTP sequence reorder & CSNK selective NACK controller in front of H264Reassembler.
