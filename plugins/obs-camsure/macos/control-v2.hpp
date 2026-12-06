@@ -4,6 +4,7 @@
 #include "../src/camera-dock-types.hpp"
 #include "../src/crew-channel.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -81,6 +82,27 @@ private:
 
  std::map<std::string, std::string> tally_fields(int tally, uint32_t identify_seq, const std::string &identify_name,
   std::optional<std::string_view> cue) const;
+};
+
+enum class HandshakeAction { accepted, pending, rejected };
+
+class ControlHandshake {
+public:
+ using Clock = std::chrono::steady_clock;
+ static constexpr auto hello_wait_limit = std::chrono::milliseconds(1500);
+
+ void reset();
+ bool has_pending() const { return pending_hello.has_value(); }
+ std::optional<uint32_t> pending_ssrc() const
+ {
+  return pending_hello ? std::optional<uint32_t>(pending_hello->ssrc) : std::nullopt;
+ }
+ HandshakeAction receive(ControlSession &session, const FrameV2 &frame, bool stream_owned, Clock::time_point now);
+ HandshakeAction poll_pending(ControlSession &session, bool stream_owned, Clock::time_point now);
+
+private:
+ std::optional<FrameV2> pending_hello;
+ Clock::time_point pending_since{};
 };
 
 }

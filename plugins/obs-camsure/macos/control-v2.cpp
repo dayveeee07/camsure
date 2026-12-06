@@ -311,4 +311,49 @@ std::vector<uint8_t> ControlSession::make_command(int tally, uint32_t identify_s
  return encode_frame(type_command, stream_ssrc, fields);
 }
 
+void ControlHandshake::reset()
+{
+ pending_hello.reset();
+ pending_since = {};
+}
+
+HandshakeAction ControlHandshake::receive(
+ ControlSession &session, const FrameV2 &frame, bool stream_owned, Clock::time_point now)
+{
+ if (session.active()) {
+  if (!stream_owned) return HandshakeAction::rejected;
+  return session.on_phone_frame(frame) ? HandshakeAction::accepted : HandshakeAction::rejected;
+ }
+ if (frame.type != type_hello || pending_hello) return HandshakeAction::rejected;
+ const auto nonce_it = frame.fields.find("nonce");
+ uint64_t nonce = 0;
+ if (nonce_it == frame.fields.end() || !parse_u64(nonce_it->second, nonce) || nonce == 0)
+  return HandshakeAction::rejected;
+ if (stream_owned) {
+  return session.on_phone_frame(frame) ? HandshakeAction::accepted : HandshakeAction::rejected;
+ }
+ pending_hello = frame;
+ pending_since = now;
+ return HandshakeAction::pending;
+}
+
+HandshakeAction ControlHandshake::poll_pending(
+ ControlSession &session, bool stream_owned, Clock::time_point now)
+{
+ if (session.active()) return HandshakeAction::accepted;
+ if (!pending_hello) return HandshakeAction::pending;
+ if (stream_owned) {
+  FrameV2 hello = std::move(*pending_hello);
+  pending_hello.reset();
+  pending_since = {};
+  return session.on_phone_frame(hello) ? HandshakeAction::accepted : HandshakeAction::rejected;
+ }
+ if (now - pending_since >= hello_wait_limit) {
+  pending_hello.reset();
+  pending_since = {};
+  return HandshakeAction::rejected;
+ }
+ return HandshakeAction::pending;
+}
+
 }

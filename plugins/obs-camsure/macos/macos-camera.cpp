@@ -157,6 +157,19 @@ private:
 
 struct Socket {
  int fd = -1;
+ Socket() = default;
+ explicit Socket(int handle) : fd(handle) {}
+ Socket(const Socket &) = delete;
+ Socket &operator=(const Socket &) = delete;
+ Socket(Socket &&other) noexcept : fd(std::exchange(other.fd, -1)) {}
+ Socket &operator=(Socket &&other) noexcept
+ {
+  if (this != &other) {
+   if (fd >= 0) close(fd);
+   fd = std::exchange(other.fd, -1);
+  }
+  return *this;
+ }
  ~Socket() { if (fd >= 0) close(fd); }
 };
 
@@ -240,7 +253,8 @@ struct PendingFrame {
 
 class Receiver {
 public:
- Receiver(std::string id, std::string name) : advertised_name(std::move(name))
+ Receiver(std::string id, std::string name, int initial_tally = -1)
+  : advertised_name(std::move(name)), target_tally(std::clamp(initial_tally, -1, 2))
  {
   worker = std::thread([this, id = std::move(id)] { run(id); });
  }
@@ -453,34 +467,44 @@ private:
  void receive(const std::string &id)
  {
   Slot slot(id);
-  Socket media{socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)};
-  if (media.fd < 0) throw std::runtime_error("Could not open a Wi-Fi UDP socket");
-  const int buffer_size = 256 * 1024;
-  setsockopt(media.fd, SOL_SOCKET, SO_RCVBUF, &buffer_size, sizeof(buffer_size));
-  sockaddr_in address{};
-  address.sin_family = AF_INET;
-  address.sin_len = sizeof(address);
-  if (bind(media.fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0)
-   throw std::runtime_error("Could not bind the Wi-Fi receiver");
-  socklen_t address_size = sizeof(address);
-  if (getsockname(media.fd, reinterpret_cast<sockaddr *>(&address), &address_size) != 0)
-   throw std::runtime_error("Could not read the Wi-Fi receiver port");
-  const auto port = ntohs(address.sin_port);
+  Socket media, tcp_listen;
+  uint16_t port = 0;
+  for (int attempt = 0; attempt < 8; ++attempt) {
+   Socket udp{socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)};
+   if (udp.fd < 0) throw std::runtime_error("Could not open a Wi-Fi UDP socket");
+   const int buffer_size = 256 * 1024;
+   setsockopt(udp.fd, SOL_SOCKET, SO_RCVBUF, &buffer_size, sizeof(buffer_size));
+   sockaddr_in address{};
+   address.sin_family = AF_INET;
+   address.sin_len = sizeof(address);
+   if (bind(udp.fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0)
+    throw std::runtime_error("Could not bind the Wi-Fi receiver");
+   socklen_t address_size = sizeof(address);
+   if (getsockname(udp.fd, reinterpret_cast<sockaddr *>(&address), &address_size) != 0)
+    throw std::runtime_error("Could not read the Wi-Fi receiver port");
+   const uint16_t candidate_port = ntohs(address.sin_port);
 
-  Socket tcp_listen{socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)};
-  if (tcp_listen.fd >= 0) {
-   const int yes = 1;
-   setsockopt(tcp_listen.fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-   fcntl(tcp_listen.fd, F_SETFL, O_NONBLOCK);
-   sockaddr_in tcp_addr{};
-   tcp_addr.sin_family = AF_INET;
-   tcp_addr.sin_len = sizeof(tcp_addr);
-   tcp_addr.sin_port = htons(port);
-   if (bind(tcp_listen.fd, reinterpret_cast<sockaddr *>(&tcp_addr), sizeof(tcp_addr)) != 0 ||
-       listen(tcp_listen.fd, 1) != 0) {
+   Socket tcp{socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)};
+   if (tcp.fd >= 0) {
+    const int yes = 1;
+    setsockopt(tcp.fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    fcntl(tcp.fd, F_SETFL, O_NONBLOCK);
+    sockaddr_in tcp_addr{};
+    tcp_addr.sin_family = AF_INET;
+    tcp_addr.sin_len = sizeof(tcp_addr);
+    tcp_addr.sin_port = htons(candidate_port);
+    if (bind(tcp.fd, reinterpret_cast<sockaddr *>(&tcp_addr), sizeof(tcp_addr)) == 0 &&
+        listen(tcp.fd, 4) == 0) {
+     media = std::move(udp);
+     tcp_listen = std::move(tcp);
+     port = candidate_port;
+     break;
+    }
+   }
+   if (attempt == 7) {
+    media = std::move(udp);
+    port = candidate_port;
     blog(LOG_WARNING, "[CamSure] Mac Wi-Fi control TCP bind failed on port %u; video remains active", unsigned(port));
-    close(tcp_listen.fd);
-    tcp_listen.fd = -1;
    }
   }
   Socket tcp_client;
@@ -488,21 +512,24 @@ private:
   std::vector<uint8_t> tcp_rx, tcp_tx;
   size_t tcp_tx_offset = 0;
   camsure::control::ControlSession control_session;
+  camsure::control::ControlHandshake control_handshake;
+  Time tcp_connected_at{};
   bool awaiting_control_reply = false;
   auto last_control_tx = Clock::now();
   int sent_tally = 0;
   uint32_t sent_identify = 0;
   std::optional<std::string> sent_cue;
   uint32_t control_req_seq = 0;
-  auto close_tcp_client = [&]() {
-   if (tcp_client.fd >= 0) {
-    close(tcp_client.fd);
-    tcp_client.fd = -1;
-   }
+  auto close_tcp_client = [&](const char *reason = nullptr) {
+   if (reason && control_session.active())
+    blog(LOG_INFO, "[CamSure] Mac Wi-Fi CSC2 control closed (%s)", reason);
+   tcp_client = Socket{};
    tcp_rx.clear();
    tcp_tx.clear();
    tcp_tx_offset = 0;
    control_session.reset();
+   control_handshake.reset();
+   tcp_connected_at = {};
    awaiting_control_reply = false;
    sent_cue.reset();
    {
@@ -537,9 +564,32 @@ private:
     current_kf_requests = keyframe_requests;
    }
   };
-  uint64_t obs_origin = 0;
-  int64_t pts_origin = 0;
-  bool waiting = true;
+   uint64_t obs_origin = 0;
+   int64_t pts_origin = 0;
+   bool waiting = true;
+   auto sync_lease = [&]() {
+    if (lease == slot.generation()) return;
+    lease = slot.generation();
+    live = false;
+    has_media_peer = false;
+    media_ssrc = 0;
+    if (tcp_client.fd >= 0) {
+     bool keep_pending_client = false;
+     if (!control_session.active() && slot.reserved()) {
+      if (const auto ssrc = control_handshake.pending_ssrc())
+       keep_pending_client = slot.owns_stream(tcp_peer.sin_addr.s_addr, *ssrc);
+      else
+       keep_pending_client = slot.owns_peer(tcp_peer.sin_addr.s_addr);
+     }
+     if (!keep_pending_client)
+      close_tcp_client("lease changed");
+    }
+    reassembler = {};
+    decoder.reset();
+    waiting = true;
+    obs_origin = 0;
+    flush(lease);
+   };
 
   while (!stop.load()) {
    std::string name;
@@ -576,6 +626,7 @@ private:
    }
    const auto now = Clock::now();
    slot.expire(now);
+   sync_lease();
    reassembler.expire(now);
    Time presented;
    {
@@ -596,6 +647,7 @@ private:
       const auto response = slot.reply(data, length, peer.sin_addr.s_addr, now, live);
       if (response)
        sendto(media.fd, response->data(), response->size(), MSG_DONTWAIT, reinterpret_cast<sockaddr *>(&peer), peer_size);
+      sync_lease();
      } else if (is_pcm(data, length)) {
       if (microphone_enabled.load() && lease == slot.generation()) {
        if (auto block = parse_pcm(data, length, peer.sin_addr.s_addr, slot, now)) {
@@ -649,23 +701,60 @@ private:
    }
    maybe_request_keyframe(now, false);
 
+   auto publish_control_state = [&]() {
+    std::lock_guard<std::mutex> lock(mutex);
+    control_active = control_session.active();
+    current_health = control_session.health();
+    current_zoom = control_session.zoom();
+    current_caps = control_session.capabilities();
+    current_controls = control_session.controls();
+    current_crew = control_session.crew_status();
+   };
+   auto start_control_poll = [&]() {
+    const int t = target_tally.load();
+    uint32_t id_seq = 0;
+    std::string id_name;
+    {
+     std::lock_guard<std::mutex> lock(mutex);
+     id_seq = identify_seq;
+     id_name = identify_name;
+    }
+#ifdef CAMSURE_CAMERA_DOCK
+    tcp_tx = control_session.make_poll(t, id_seq, id_name, std::string_view{});
+    sent_cue = std::string{};
+#else
+    tcp_tx = control_session.make_poll(t, id_seq, id_name);
+    sent_cue.reset();
+#endif
+    tcp_tx_offset = 0;
+    awaiting_control_reply = true;
+    last_control_tx = now;
+    sent_tally = t;
+    sent_identify = id_seq;
+    blog(LOG_INFO, "[CamSure] Mac Wi-Fi CSC2 control connected (ssrc=%u, crew=%d)",
+     unsigned(control_session.ssrc()), control_session.crew_status().supported ? 1 : 0);
+   };
+
    if (tcp_listen_idx != size_t(-1) && (descriptors[tcp_listen_idx].revents & POLLIN)) {
     sockaddr_in peer{};
     socklen_t peer_size = sizeof(peer);
     const int accepted = accept(tcp_listen.fd, reinterpret_cast<sockaddr *>(&peer), &peer_size);
     if (accepted >= 0) {
-     close_tcp_client();
+     close_tcp_client("replaced by new connection");
      fcntl(accepted, F_SETFL, O_NONBLOCK);
      const int nodelay = 1;
      setsockopt(accepted, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
-     tcp_client.fd = accepted;
+     const int nosigpipe = 1;
+     setsockopt(accepted, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, sizeof(nosigpipe));
+     tcp_client = Socket{accepted};
      tcp_peer = peer;
+     tcp_connected_at = now;
     }
    }
    if (tcp_client_idx != size_t(-1) && tcp_client.fd >= 0) {
     const short rev = descriptors[tcp_client_idx].revents;
-    if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
-     close_tcp_client();
+    if (rev & (POLLERR | POLLNVAL)) {
+     close_tcp_client("socket error");
     } else {
      if ((rev & POLLOUT) && tcp_tx_offset < tcp_tx.size()) {
       const auto sent = send(tcp_client.fd, tcp_tx.data() + tcp_tx_offset, tcp_tx.size() - tcp_tx_offset, MSG_DONTWAIT);
@@ -673,62 +762,66 @@ private:
        tcp_tx_offset += size_t(sent);
        if (tcp_tx_offset >= tcp_tx.size()) { tcp_tx.clear(); tcp_tx_offset = 0; }
       } else if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
-       close_tcp_client();
+       close_tcp_client("send error");
       }
      }
      if (tcp_client.fd >= 0 && (rev & POLLIN)) {
       uint8_t buf[2048];
       const auto n = recv(tcp_client.fd, buf, sizeof(buf), MSG_DONTWAIT);
       if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
-       close_tcp_client();
+       close_tcp_client(n == 0 ? "peer closed" : "recv error");
       } else if (n > 0) {
-       if (tcp_rx.size() + size_t(n) > 4096) close_tcp_client();
+       if (tcp_rx.size() + size_t(n) > 4096) close_tcp_client("rx overflow");
        else tcp_rx.insert(tcp_rx.end(), buf, buf + n);
       }
       while (tcp_client.fd >= 0 && !tcp_rx.empty()) {
        camsure::control::FrameV2 frame;
        const auto consumed = camsure::control::try_parse_frame(tcp_rx.data(), tcp_rx.size(), frame);
-       if (!consumed) { close_tcp_client(); break; }
-       if (*consumed == 0) break;
-       tcp_rx.erase(tcp_rx.begin(), tcp_rx.begin() + ptrdiff_t(*consumed));
-       if (!has_media_peer || tcp_peer.sin_addr.s_addr != media_peer.sin_addr.s_addr ||
-           frame.ssrc != media_ssrc || !control_session.on_phone_frame(frame)) {
-        close_tcp_client();
+       if (!consumed) {
+        blog(LOG_INFO, "[CamSure] Mac Wi-Fi CSC2 rejected malformed or legacy frame");
+        close_tcp_client("invalid frame");
         break;
        }
-       awaiting_control_reply = false;
-       {
-        std::lock_guard<std::mutex> lock(mutex);
-        control_active = control_session.active();
-        current_health = control_session.health();
-        current_zoom = control_session.zoom();
-        current_caps = control_session.capabilities();
-        current_controls = control_session.controls();
-        current_crew = control_session.crew_status();
+       if (*consumed == 0) break;
+       tcp_rx.erase(tcp_rx.begin(), tcp_rx.begin() + ptrdiff_t(*consumed));
+       const bool stream_owned = slot.owns_stream(tcp_peer.sin_addr.s_addr, frame.ssrc);
+       const bool was_active = control_session.active();
+       const auto action = control_handshake.receive(control_session, frame, stream_owned, now);
+       if (action == camsure::control::HandshakeAction::rejected) {
+        blog(LOG_INFO, "[CamSure] Mac Wi-Fi CSC2 rejected frame (type=%u, ssrc=%u, owned=%d)",
+         unsigned(frame.type), unsigned(frame.ssrc), stream_owned ? 1 : 0);
+        close_tcp_client("handshake or session rejected");
+        break;
        }
-       if (frame.type == camsure::control::type_hello) {
-        const int t = target_tally.load();
-        uint32_t id_seq = 0;
-        std::string id_name;
-        {
-         std::lock_guard<std::mutex> lock(mutex);
-         id_seq = identify_seq;
-         id_name = identify_name;
-        }
-#ifdef CAMSURE_CAMERA_DOCK
-        tcp_tx = control_session.make_poll(t, id_seq, id_name, std::string_view{});
-        sent_cue = std::string{};
-#else
-        tcp_tx = control_session.make_poll(t, id_seq, id_name);
-        sent_cue.reset();
-#endif
-        tcp_tx_offset = 0;
-        awaiting_control_reply = true;
-        last_control_tx = now;
-        sent_tally = t;
-        sent_identify = id_seq;
+       if (action == camsure::control::HandshakeAction::accepted) {
+        if (was_active) awaiting_control_reply = false;
+        publish_control_state();
+        if (!was_active) start_control_poll();
        }
       }
+     }
+     if (tcp_client.fd >= 0 && (rev & POLLHUP)) {
+      close_tcp_client("peer hangup");
+     }
+     if (tcp_client.fd >= 0 && control_handshake.has_pending()) {
+      const auto pending_ssrc = *control_handshake.pending_ssrc();
+      const auto pending_action = control_handshake.poll_pending(
+       control_session, slot.owns_stream(tcp_peer.sin_addr.s_addr, pending_ssrc), now);
+      if (pending_action == camsure::control::HandshakeAction::rejected) {
+       blog(LOG_INFO, "[CamSure] Mac Wi-Fi CSC2 pending HELLO timed out without matching slot lease (ssrc=%u)",
+        unsigned(pending_ssrc));
+       close_tcp_client("pending HELLO timeout");
+      } else if (pending_action == camsure::control::HandshakeAction::accepted) {
+       publish_control_state();
+       start_control_poll();
+      }
+     } else if (tcp_client.fd >= 0 && !control_session.active() && now - tcp_connected_at >= 2000ms) {
+      blog(LOG_INFO, "[CamSure] Mac Wi-Fi CSC2 client timed out before HELLO");
+      close_tcp_client("pre-HELLO timeout");
+     } else if (tcp_client.fd >= 0 && control_session.active() && awaiting_control_reply &&
+                tcp_tx.empty() && now - last_control_tx >= 2500ms) {
+      blog(LOG_INFO, "[CamSure] Mac Wi-Fi CSC2 control reply timed out");
+      close_tcp_client("reply timeout");
      }
      if (tcp_client.fd >= 0 && control_session.active() && !awaiting_control_reply && tcp_tx.empty()) {
       const int t = target_tally.load();
@@ -775,18 +868,7 @@ private:
     }
    }
 
-   if (lease != slot.generation()) {
-    lease = slot.generation();
-    live = false;
-    has_media_peer = false;
-    media_ssrc = 0;
-    close_tcp_client();
-    reassembler = {};
-    decoder.reset();
-    waiting = true;
-    obs_origin = 0;
-    flush(lease);
-   }
+   sync_lease();
    if (presented != Time{} && now - presented >= 2s) {
     std::lock_guard<std::mutex> lock(mutex);
     if (last_presented == presented) {
@@ -929,7 +1011,7 @@ void tick(void *data, float) noexcept
      return c >= 'A' && c <= 'F' ? char(c - 'A' + 'a') : c;
     });
     source.name = source_name(source.obs);
-    receiver = std::make_shared<Receiver>(std::move(id), source.name);
+    receiver = std::make_shared<Receiver>(std::move(id), source.name, int(camsure::obs_camera_tally(source.obs)));
     std::atomic_store(&source.receiver, receiver);
    }
    if (receiver) {

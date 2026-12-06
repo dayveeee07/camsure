@@ -204,6 +204,85 @@ void control_v2()
  expect(!try_parse_frame(bad.data(), bad.size(), parsed).has_value(), "Bad CSC2 magic rejected");
 }
 
+void control_handshake_with_slot()
+{
+ using namespace camsure::control;
+ constexpr uint32_t ssrc = 0x12345678u;
+ Slot slot(slot_id);
+ const Time t0{};
+
+ std::array<uint8_t, lease_message_size> claim{};
+ std::memcpy(claim.data(), "CSWS", 4);
+ claim[4] = 1;
+ claim[5] = 2;
+ std::copy(slot_id.begin(), slot_id.end(), claim.begin() + 24);
+ claim[56] = 3;
+ claim[88] = 0x12; claim[89] = 0x34; claim[90] = 0x56; claim[91] = 0x78;
+
+ const auto hello_bytes = encode_frame(type_hello, ssrc, {
+  {"nonce", "999"}, {"zmin", "1.0"}, {"zmax", "4.0"}, {"zreq", "1.0"}, {"zsub", "1.0"}, {"zst", "0"},
+  {"crew_v", "1"}
+ });
+ FrameV2 hello_frame;
+ expect(try_parse_frame(hello_bytes.data(), hello_bytes.size(), hello_frame).has_value(), "Parse test HELLO");
+
+ // 1. HELLO arriving after Slot claim and before any RTP packet is accepted immediately.
+ {
+  expect(slot.reply(claim.data(), claim.size(), peer, t0, false).value()[6] == 1, "Claim slot first");
+  ControlSession session;
+  ControlHandshake handshake;
+  expect(handshake.receive(session, hello_frame, slot.owns_stream(peer, hello_frame.ssrc), t0) == HandshakeAction::accepted,
+   "HELLO after Slot claim without RTP packets must be accepted");
+  expect(session.active() && session.crew_status().supported, "Crew support must be active after HELLO");
+  const auto poll = session.make_poll(2, 0u, "", std::string_view{});
+  FrameV2 poll_frame;
+  expect(try_parse_frame(poll.data(), poll.size(), poll_frame).has_value() &&
+   poll_frame.fields["tally"] == "2" && poll_frame.fields["crew_ui"] == "1",
+   "Immediate poll after HELLO must carry tally=2 and crew_ui=1");
+  // Active session resets cleanly on lease release.
+  claim[5] = 4;
+  expect(slot.reply(claim.data(), claim.size(), peer, t0 + 10ms, false).value()[6] == 0, "Release slot");
+  claim[5] = 2;
+  session.reset();
+  handshake.reset();
+  expect(!session.active() && !handshake.has_pending(), "Session and handshake reset cleanly");
+ }
+
+ // 2. HELLO arriving before Slot claim is deferred, then promoted when Slot claim completes.
+ {
+  ControlSession session;
+  ControlHandshake handshake;
+  expect(handshake.receive(session, hello_frame, slot.owns_stream(peer, hello_frame.ssrc), t0) == HandshakeAction::pending,
+   "HELLO before Slot claim must wait rather than reject");
+  expect(handshake.has_pending() && handshake.pending_ssrc() == ssrc && !session.active(),
+   "Pending HELLO state recorded");
+  expect(handshake.poll_pending(session, slot.owns_stream(peer, *handshake.pending_ssrc()), t0 + 50ms) == HandshakeAction::pending,
+   "Pending HELLO stays pending while unclaimed");
+  expect(slot.reply(claim.data(), claim.size(), peer, t0 + 100ms, false).value()[6] == 1, "Delayed Slot claim");
+  expect(handshake.poll_pending(session, slot.owns_stream(peer, *handshake.pending_ssrc()), t0 + 100ms) == HandshakeAction::accepted,
+   "Pending HELLO promotes once Slot claim completes");
+  expect(session.active() && session.crew_status().supported, "Promoted HELLO establishes session");
+ }
+
+ // 3. Wrong peer / wrong SSRC expires and is rejected at 1500 ms.
+ {
+  ControlSession session;
+  ControlHandshake handshake;
+  expect(handshake.receive(session, hello_frame, slot.owns_stream(second_peer, hello_frame.ssrc), t0) == HandshakeAction::pending,
+   "Unowned peer HELLO enters pending wait");
+  expect(handshake.poll_pending(session, slot.owns_stream(second_peer, *handshake.pending_ssrc()), t0 + 1499ms) == HandshakeAction::pending,
+   "Pending HELLO not expired before 1500ms");
+  expect(handshake.poll_pending(session, slot.owns_stream(second_peer, *handshake.pending_ssrc()), t0 + 1500ms) == HandshakeAction::rejected,
+   "Pending HELLO rejected at 1500ms");
+  expect(!handshake.has_pending() && !session.active(), "Rejected pending HELLO clears state");
+
+  expect(handshake.receive(session, hello_frame, slot.owns_stream(peer, hello_frame.ssrc + 1), t0) == HandshakeAction::pending,
+   "Wrong SSRC HELLO enters pending wait");
+  expect(handshake.poll_pending(session, slot.owns_stream(peer, hello_frame.ssrc + 1), t0 + 1500ms) == HandshakeAction::rejected,
+   "Wrong SSRC HELLO rejected at 1500ms");
+ }
+}
+
 void microphone_audio()
 {
  constexpr uint64_t origin = 10'000'000'000;
@@ -281,6 +360,7 @@ int main()
   reassembly();
   keyframe_feedback();
   control_v2();
+  control_handshake_with_slot();
   microphone_audio();
   std::cout << "CamSure wireless lease, H.264, CSKF, CSC2, and PCM audio passed\n";
  } catch (const std::exception &error) {

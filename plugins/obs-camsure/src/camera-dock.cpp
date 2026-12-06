@@ -50,8 +50,10 @@ void refresh_preview_tally()
 	PreviewCameras cameras;
 	if (preview) {
 		obs_source_enum_active_tree(preview, [](obs_source_t *, obs_source_t *source, void *data) {
-			if (std::strcmp(obs_source_get_id(source), camera_source_id) == 0)
-				static_cast<PreviewCameras *>(data)->emplace(obs_source_get_uuid(source));
+			if (std::strcmp(obs_source_get_id(source), camera_source_id) == 0) {
+				if (const char *uuid = obs_source_get_uuid(source))
+					static_cast<PreviewCameras *>(data)->emplace(uuid);
+			}
 		}, &cameras);
 	}
 	std::lock_guard<std::mutex> lock(preview_mutex);
@@ -159,17 +161,17 @@ double pos_to_log(int pos, double minimum, double maximum)
 	return std::clamp(std::exp(std::log(minimum) + (double(pos) / 1000.0) * std::log(maximum / minimum)), minimum, maximum);
 }
 
-QString row_frame_style(const char *accent_hex)
+QString row_frame_style(const char *accent_hex, int border_px = 3)
 {
 	return QStringLiteral(
 		"QFrame#camsureCameraRow { border: 1px solid rgba(128, 128, 128, 0.28); "
-		"border-left: 3px solid %1; border-radius: 6px; background-color: rgba(128, 128, 128, 0.06); } "
+		"border-left: %2px solid %1; border-radius: 6px; background-color: rgba(128, 128, 128, 0.06); } "
 		"QWidget#camsureSubCard { border: 1px solid rgba(128, 128, 128, 0.22); "
 		"border-radius: 5px; background-color: rgba(128, 128, 128, 0.07); } "
 		"QFrame#camsureCameraRow QPushButton { padding: 3px 8px; border-radius: 4px; "
 		"border: 1px solid rgba(128, 128, 128, 0.30); } "
 		"QFrame#camsureCameraRow QPushButton:checked { border: 1px solid #d99b1e; "
-		"background-color: rgba(217, 155, 30, 0.22); }").arg(QString::fromLatin1(accent_hex));
+		"background-color: rgba(217, 155, 30, 0.22); }").arg(QString::fromLatin1(accent_hex)).arg(border_px);
 }
 
 class CameraRow final : public QFrame {
@@ -253,7 +255,17 @@ class CameraRow final : public QFrame {
 	std::vector<std::string> cached_wb_modes;
 	std::vector<std::string> cached_ab_modes;
 	std::vector<RemoteLensOption> cached_lenses;
+	std::string tally_accent = "#5a6270";
 	std::string last_row_accent;
+	int last_row_border = 3;
+
+	void sync_row_style(const char *accent_hex, int border_px)
+	{
+		if (last_row_accent == accent_hex && last_row_border == border_px) return;
+		last_row_accent = accent_hex;
+		last_row_border = border_px;
+		setStyleSheet(row_frame_style(accent_hex, border_px));
+	}
 
 	void show_zoom(int value)
 	{
@@ -346,13 +358,13 @@ class CameraRow final : public QFrame {
 	{
 		if (active_reply_wire.empty()) {
 			reply_pill->hide();
-			setStyleSheet(QString());
+			sync_row_style(tally_accent.c_str(), 3);
 			return;
 		}
 		const auto style = reply_pill_style(active_reply_wire);
 		if (!style.bg) {
 			reply_pill->hide();
-			setStyleSheet(QString());
+			sync_row_style(tally_accent.c_str(), 3);
 			return;
 		}
 		reply_pill->setText(style.label);
@@ -368,12 +380,10 @@ class CameraRow final : public QFrame {
 				QString::fromLatin1(reply_pulse_bright ? style.pulse_border : style.border),
 				QString::fromLatin1(style.hover)));
 		reply_pill->show();
-		if (style.urgent && style.row_accent) {
-			setStyleSheet(QStringLiteral("QFrame#camsureCameraRow { border-left: 4px solid %1; }")
-				.arg(QString::fromLatin1(style.row_accent)));
-		} else {
-			setStyleSheet(QString());
-		}
+		if (style.urgent && style.row_accent)
+			sync_row_style(style.row_accent, 4);
+		else
+			sync_row_style(tally_accent.c_str(), 3);
 	}
 
 	void update_cue_status()
@@ -426,8 +436,7 @@ public:
 	{
 		setFrameShape(QFrame::StyledPanel);
 		setObjectName(QStringLiteral("camsureCameraRow"));
-		last_row_accent = "#5a6270";
-		setStyleSheet(row_frame_style("#5a6270"));
+		sync_row_style("#5a6270", 3);
 		auto *layout = new QVBoxLayout(this);
 		layout->setContentsMargins(10, 8, 10, 8);
 		layout->setSpacing(5);
@@ -919,10 +928,7 @@ public:
 			tally->setStyleSheet(QStringLiteral("QLabel { background-color: #815110; color: #ffffff; font-size: 10px; font-weight: bold; border-radius: 9px; padding: 2px 8px; }"));
 			break;
 		}
-		if (last_row_accent != accent) {
-			last_row_accent = accent;
-			setStyleSheet(row_frame_style(accent));
-		}
+		tally_accent = accent;
 		identify->setEnabled(status.telemetry.v2);
 		identify->setAccessibleName(QStringLiteral("Identify %1").arg(title));
 		dim_btn->setEnabled(status.telemetry.v2);
@@ -1090,9 +1096,12 @@ void frontend_event(obs_frontend_event event, void *)
 
 TallyState obs_camera_tally(obs_source_t *source)
 {
+	if (!source) return TallyState::Idle;
 	if (obs_source_active(source)) return TallyState::Program;
+	const char *uuid = obs_source_get_uuid(source);
+	if (!uuid) return TallyState::Idle;
 	std::lock_guard<std::mutex> lock(preview_mutex);
-	return preview_cameras.count(obs_source_get_uuid(source)) ? TallyState::Preview : TallyState::Idle;
+	return preview_cameras.count(uuid) ? TallyState::Preview : TallyState::Idle;
 }
 
 void register_camera_dock()
@@ -1103,7 +1112,9 @@ void register_camera_dock()
 	dock_registered = obs_frontend_add_dock_by_id(dock_id, "CamSure", dock);
 	if (dock_registered) {
 		auto *window = static_cast<QWidget *>(obs_frontend_get_main_window());
-		const QPointer<QDockWidget> dock_window = window->findChild<QDockWidget *>(QString::fromLatin1(dock_id));
+		QPointer<QDockWidget> dock_window = window->findChild<QDockWidget *>(QString::fromLatin1(dock_id));
+		if (!dock_window)
+			dock_window = qobject_cast<QDockWidget *>(dock->parentWidget());
 		open_cues_action = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("CamSure Camera Cues"));
 		if (open_cues_action) {
 			QObject::connect(open_cues_action, &QAction::triggered, dock, [dock_window]() {
