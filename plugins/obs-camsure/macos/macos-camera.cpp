@@ -3,6 +3,7 @@
 #include "wireless-audio.hpp"
 #include "control-v2.hpp"
 #include "../src/camera-dock.hpp"
+#include "../src/camera-dock-model.hpp"
 
 #include <obs-module.h>
 #include <util/platform.h>
@@ -242,6 +243,16 @@ LatencyProfile parse_latency_profile(const char *value)
  if (std::strcmp(value, "ultra-low") == 0) return LatencyProfile::UltraLow;
  if (std::strcmp(value, "stable") == 0) return LatencyProfile::Stable;
  return LatencyProfile::Balanced;
+}
+
+const char *latency_profile_id(LatencyProfile profile)
+{
+ switch (profile) {
+ case LatencyProfile::UltraLow: return "ultra-low";
+ case LatencyProfile::Stable: return "stable";
+ case LatencyProfile::Balanced:
+ default: return "balanced";
+ }
 }
 
 class MacOpusDecoder {
@@ -572,6 +583,8 @@ public:
    frame.color_matrix, frame.color_range_min, frame.color_range_max);
   if (frame.data[0] && frame.data[1]) {
    obs_source_output_video(source, &frame); // libobs copies the planes before returning.
+   current_width.store(frame.width);
+   current_height.store(frame.height);
    std::lock_guard<std::mutex> lock(mutex);
    if (pending.generation == generation) {
     last_presented = Clock::now();
@@ -581,9 +594,14 @@ public:
   CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
  }
 
+ uint32_t frame_width() const { return current_width.load(); }
+ uint32_t frame_height() const { return current_height.load(); }
+
 private:
  void flush(uint64_t lease)
  {
+  current_width.store(0);
+  current_height.store(0);
   std::lock_guard<std::mutex> lock(mutex);
   generation = lease;
   latest = {};
@@ -1108,6 +1126,7 @@ private:
  WirelessAudio microphone;
  std::atomic<bool> microphone_enabled{false};
  std::atomic<LatencyProfile> target_latency_profile{LatencyProfile::Balanced};
+ std::atomic<uint32_t> current_width{0}, current_height{0};
  std::atomic<uint64_t> audio_generation{0}, last_audio_output{0}, submitted_audio{0};
  Time last_presented;
  uint64_t generation = 0, presented_frames = 0, current_kf_requests = 0;
@@ -1161,6 +1180,19 @@ struct Source {
  std::shared_ptr<Receiver> receiver;
  std::shared_ptr<Receiver> current_receiver() const { return std::atomic_load(&receiver); }
  std::string name;
+ mutable std::mutex role_mutex;
+ std::string role_name;
+
+ std::string current_role_name() const
+ {
+  std::lock_guard<std::mutex> lock(role_mutex);
+  return role_name;
+ }
+ void set_role_name(std::string role)
+ {
+  std::lock_guard<std::mutex> lock(role_mutex);
+  role_name = std::move(role);
+ }
 };
 
 const char *label(Status status)
@@ -1209,13 +1241,13 @@ void tick(void *data, float) noexcept
     std::transform(id.begin(), id.end(), id.begin(), [](char c) {
      return c >= 'A' && c <= 'F' ? char(c - 'A' + 'a') : c;
     });
-    source.name = source_name(source.obs);
+    source.name = camsure::effective_camera_label(source_name(source.obs), source.current_role_name());
     receiver = std::make_shared<Receiver>(std::move(id), source.name, int(camsure::obs_camera_tally(source.obs)),
      source.latency_profile.load());
     std::atomic_store(&source.receiver, receiver);
    }
    if (receiver) {
-    auto name = source_name(source.obs);
+    auto name = camsure::effective_camera_label(source_name(source.obs), source.current_role_name());
     if (name != source.name) {
      source.name = std::move(name);
      receiver->rename(source.name);
@@ -1247,6 +1279,7 @@ obs_properties_t *properties(void *data)
  auto *props = obs_properties_create();
  const auto status = source ? source->status.load() : Status::starting;
  obs_properties_add_text(props, "status", label(status), OBS_TEXT_INFO);
+ obs_properties_add_text(props, "role_name", "Camera role label (optional; blank = auto from source name)", OBS_TEXT_DEFAULT);
  obs_properties_add_bool(props, "audio_enabled", "Receive phone microphone");
  auto *profile = obs_properties_add_list(props, "latency_profile", "Wireless latency profile",
   OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
@@ -1307,8 +1340,21 @@ CameraDockStatus camera_dock_status(obs_source_t *source)
  const auto st = s->status.load();
  out.connection = label(st);
  out.microphone = microphone_label(s->microphone_status.load());
+ out.role_name = s->current_role_name();
+ out.transport = "Wi-Fi Auto";
+ out.latency_profile = latency_profile_id(s->latency_profile.load());
+ out.latency_profile_editable = true;
+ out.receiver_running = s->enabled.load();
+ out.can_toggle_receiver = true;
+ out.audio_enabled = s->receive_microphone.load();
+ out.video_live = (st == Status::live);
  out.tally = obs_camera_tally(source);
  if (const auto receiver = s->current_receiver()) {
+  if (out.video_live) {
+   out.video_width = receiver->frame_width();
+   out.video_height = receiver->frame_height();
+   out.decoder_backend = "VideoToolbox";
+  }
   receiver->dock_snapshot(out.telemetry, out.zoom, out.capabilities, out.controls, out.crew);
   out.zoom_value = out.zoom.available() ? double(out.zoom.requested) : 1.0;
  }
@@ -1329,7 +1375,7 @@ bool camera_dock_identify(obs_source_t *source)
  Source *s = find_source_locked(source);
  const auto receiver = s ? s->current_receiver() : nullptr;
  if (!receiver || s->status.load() != Status::live) return false;
- receiver->trigger_identify(source_name(s->obs));
+ receiver->trigger_identify(camsure::effective_camera_label(source_name(s->obs), s->current_role_name()));
  return true;
 }
 
@@ -1349,6 +1395,61 @@ uint32_t camera_dock_cue(obs_source_t *source, CueMode mode, const std::string &
  const auto receiver = s ? s->current_receiver() : nullptr;
  return receiver ? receiver->set_cue(mode, text, expected) : 0;
 }
+
+bool camera_dock_set_role_name(obs_source_t *source, const std::string &role_name)
+{
+ {
+  std::lock_guard<std::mutex> lock(sources_mutex);
+  if (!find_source_locked(source)) return false;
+ }
+ const std::string clean = camsure::sanitize_role_name(role_name);
+ obs_data_t *settings = obs_source_get_settings(source);
+ obs_data_set_string(settings, "role_name", clean.c_str());
+ obs_source_update(source, settings);
+ obs_data_release(settings);
+ return true;
+}
+
+bool camera_dock_set_audio_enabled(obs_source_t *source, bool enabled)
+{
+ {
+  std::lock_guard<std::mutex> lock(sources_mutex);
+  if (!find_source_locked(source)) return false;
+ }
+ obs_data_t *settings = obs_source_get_settings(source);
+ obs_data_set_bool(settings, "audio_enabled", enabled);
+ obs_source_update(source, settings);
+ obs_data_release(settings);
+ return true;
+}
+
+bool camera_dock_set_latency_profile(obs_source_t *source, const std::string &profile)
+{
+ if (profile != "ultra-low" && profile != "balanced" && profile != "stable") return false;
+ {
+  std::lock_guard<std::mutex> lock(sources_mutex);
+  if (!find_source_locked(source)) return false;
+ }
+ obs_data_t *settings = obs_source_get_settings(source);
+ obs_data_set_string(settings, "latency_profile", profile.c_str());
+ obs_source_update(source, settings);
+ obs_data_release(settings);
+ return true;
+}
+
+bool camera_dock_set_receiver_running(obs_source_t *source, bool running)
+{
+ std::lock_guard<std::mutex> lock(sources_mutex);
+ Source *s = find_source_locked(source);
+ if (!s) return false;
+ if (running) {
+  s->enabled.store(true);
+  s->start_requested.store(true);
+ } else {
+  s->enabled.store(false);
+ }
+ return true;
+}
 }
 #endif
 
@@ -1362,6 +1463,7 @@ bool obs_module_load(void)
  info.get_defaults = [](obs_data_t *data) {
   obs_data_set_default_bool(data, "audio_enabled", false);
   obs_data_set_default_string(data, "latency_profile", "balanced");
+  obs_data_set_default_string(data, "role_name", "");
  };
  info.create = [](obs_data_t *data, obs_source_t *obs) -> void * {
   obs_source_set_async_unbuffered(obs, true);
@@ -1369,6 +1471,7 @@ bool obs_module_load(void)
   if (source) {
    source->receive_microphone.store(obs_data_get_bool(data, "audio_enabled"));
    source->latency_profile.store(parse_latency_profile(obs_data_get_string(data, "latency_profile")));
+   source->set_role_name(camsure::sanitize_role_name(obs_data_get_string(data, "role_name")));
   }
   return source;
  };
@@ -1376,6 +1479,7 @@ bool obs_module_load(void)
   auto *source = static_cast<Source *>(data);
   source->receive_microphone.store(obs_data_get_bool(settings, "audio_enabled"));
   source->latency_profile.store(parse_latency_profile(obs_data_get_string(settings, "latency_profile")));
+  source->set_role_name(camsure::sanitize_role_name(obs_data_get_string(settings, "role_name")));
  };
  info.destroy = [](void *data) { delete static_cast<Source *>(data); };
  info.get_properties = properties;

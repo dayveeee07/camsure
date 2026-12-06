@@ -1,5 +1,12 @@
 # TESTING.md
 
+## Multi-Cam OBS Dock Overhaul (`D-047`) — 2026-12-06
+
+- **Host & unit checks:**
+  - Windows C++ / Qt6 (`cmake --build plugins/obs-camsure/build_vs2026 --config RelWithDebInfo`, `/WX`): compiled updated `camera-dock.cpp`, `plugin-main.cpp`, `video-session.cpp` with zero warnings/errors; verified `camsure-dock-model-test.exe` (role sanitization, blank auto-fallback vs custom label, `4K`/`1080p`/bitrate chips, `summarize_fleet`, `TallyFirst`/`NameAsc` sorting), `camsure-audio-clock-test.exe`, `camsure-audio-converter-test.exe`, `camsure-opus-audio-test.exe`, `camsure-decoder-test.exe`, `camsure-receiver-process-test.exe`, `run-video-probe.ps1 -Audio -Wireless` (`158` distinct frames), and `--zoom-obs-test`.
+  - macOS portable probe & build kit: `camsure-mac-wireless` **1/1** passed including `dock_model()`, both in-repo and from a clean temp extraction of `plugins/obs-camsure/dist/CamSure-Mac-Intel-WiFi-build-kit.zip` (`19` forward-slash entries including `src/camera-dock-model.hpp`).
+- **Open manual UI gates:** In live Windows/macOS OBS with 2+ cameras, verify `Role` edit/clear round-trip (persisted across OBS restart), `Compact` density & `Tally first` sorting as Program/Preview switches, inline `Mic On/Off` hot-toggle, `Latency profile` enable/disable rules, `Start/Stop` receiver button, and `Fleet` actions (`All Dim` / `All Normal` / `Identify all live` / `Stand by all`).
+
 ## Wireless resilience, ABR, latency profiles & Opus+FEC (`D-046`) — 2026-12-06
 
 - **Host & unit checks:**

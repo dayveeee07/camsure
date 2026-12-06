@@ -2,6 +2,7 @@
 #include "wireless-video.hpp"
 #include "wireless-audio.hpp"
 #include "control-v2.hpp"
+#include "../src/camera-dock-model.hpp"
 
 #include <algorithm>
 #include <array>
@@ -566,6 +567,23 @@ void opus_fec_and_stereo()
   std::all_of(out5->planes[1].begin(), out5->planes[1].end(), [](float x) { return x == 0.0f; }),
   "Muted CSAO emits exact zero silence on both stereo planes");
 }
+
+void dock_model()
+{
+ using namespace camsure;
+ expect(sanitize_role_name("  Pulpit \n") == "Pulpit", "Dock role trimming");
+ expect(effective_camera_label("Cam 1", "") == "Cam 1", "Auto-assigned name preserved when role blank");
+ expect(effective_camera_label("Cam 1", "Choir") == "Choir", "Optional role overrides display label");
+ expect(format_resolution_tag(3840, 2160) == "4K", "4K badge formatting");
+ expect(format_bitrate_tag(6200) == "6.2 Mbps", "Bitrate badge formatting");
+ std::vector<FleetCameraSnapshot> cams{
+  {"b", "Cam B", "", TallyState::Idle, false, true, false},
+  {"a", "Cam A", "Pulpit", TallyState::Program, true, false, true},
+ };
+ const FleetSummary s = summarize_fleet(cams);
+ expect(s.total == 2 && s.on_air == 1 && s.warnings == 1 && s.urgent_replies == 1, "Fleet summary");
+ expect(compare_fleet_cameras(cams[1], cams[0], DockSortMode::TallyFirst), "Program sorts ahead of idle");
+}
 }
 
 int main()
@@ -579,7 +597,8 @@ int main()
   microphone_audio();
   reorder_and_nack();
   opus_fec_and_stereo();
-  std::cout << "CamSure wireless lease, H.264, CSKF, CSNK, CSC2, PCM, and Opus/FEC audio passed\n";
+  dock_model();
+  std::cout << "CamSure wireless lease, H.264, CSKF, CSNK, CSC2, PCM, Opus/FEC audio, and dock model passed\n";
  } catch (const std::exception &error) {
   std::cerr << error.what() << '\n';
   return 1;

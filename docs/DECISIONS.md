@@ -1,5 +1,13 @@
 # DECISIONS.md
 
+## D-047 — Multi-Cam OBS Dock Overhaul & Optional Live Role Naming (Slice 2) (2026-12-06)
+
+- **Context:** Multi-camera church productions need at-a-glance visibility into all connected phones, optional human-friendly camera role names (e.g., `Pulpit`, `Choir`, `Stage Wide`) without breaking the existing automatic connection/slot naming derived from OBS source names, quick OBS parameter toggles directly in the dock, and compact density for smaller screens.
+- **Decision:** Keep blank `role_name` auto-assigned from the live OBS source name (`effective_camera_label`) and add a unified multi-camera overview across Windows and macOS (`camera-dock-model.hpp`, `camera-dock.hpp`, `camera-dock.cpp`):
+  - **Optional live `role_name`:** Persisted OBS string setting `role_name` (up to 48 UTF-8 bytes, whitespace/control-char normalized via `sanitize_role_name`). Blank restores the auto-assigned OBS source name; non-empty overrides the Dock row header, **Identify** label, next-start Windows slot advertisement, and live macOS Bonjour TXT advertisement without resetting an active Windows video/receiver session.
+  - **Pinned Multi-Cam Fleet Overview:** Displays aggregate counts (`X Cameras · Y Live · Z ON AIR · W PVW`), a combined thermal/battery/urgent-reply alert pill, persisted **Compact/Full** density toggle, persisted **Sort (`Tally first` vs `Name A–Z`)**, and **Fleet** batch actions (`Identify all live`, `All Dim`, `All Black`, `All Screen Normal`, `Stand by all`).
+  - **Live Parameter Chips & Quick Controls:** Each camera card shows compact transport, resolution/FPS/bitrate/decoder backend (`4K`/`1440p`/`1080p`/`720p`, `D3D11VA`/`Software`/`VideoToolbox`), active lens, color-coded battery/thermal, and drop chips, plus inline **Role**, **Mic On/Off** hot-toggle, **Latency Profile** selector (editable when idle on Windows, live on macOS), **Identify**, **Dim**, **Send cue**, and **Start/Stop** receiver controls alongside the capability-gated Controls drawer.
+
 ## D-046 — Wireless connection resilience, adaptive bitrate, latency profiles, and Opus + FEC audio (Slice 1) (2026-12-06)
 
 - **Context:** While `D-045` hardened `CSAP` PCM audio resilience, wireless video still sent unpaced IDR/slice bursts over UDP without selective retransmission (`CSKF` forced expensive IDR drops on single reordered/lost packets), encoder bitrate remained static on congested Wi-Fi, uncompressed `96 kB/s` `CSAP` PCM lacked in-packet redundancy, and operators had no latency/stability trade-off preset.

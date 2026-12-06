@@ -160,6 +160,9 @@ void VideoSession::run() noexcept
       if (decode_age > 100) { ++drops; return; }
       if (frame.presentation_time_us < origin_pts) { ++drops; return; }
       width = frame.width; height = frame.height;
+      current_width.store(frame.width);
+      current_height.store(frame.height);
+      current_backend.store(std::strcmp(decoder->backend(), "D3D11VA") == 0 ? 1 : 2);
       const uint64_t timestamp = clock ? clock->map(unit.session_id, frame.presentation_time_us).value_or(0) : origin_obs + uint64_t(frame.presentation_time_us - origin_pts) * 1000;
       if (!timestamp) { ++drops; return; }
       std::lock_guard<std::mutex> lock(frame_mutex);
@@ -188,10 +191,12 @@ void VideoSession::run() noexcept
     }
    }
    { std::lock_guard<std::mutex> lock(frame_mutex); latest.reset(); }
+   current_width.store(0); current_height.store(0); current_backend.store(0);
    clear_output.store(true);
    DisconnectNamedPipe(pipe.value);
   }
  } catch (const std::exception &error) { failed.store(true); blog(LOG_ERROR, "[CamSure] Video session stopped: %s", error.what()); }
+ current_width.store(0); current_height.store(0); current_backend.store(0);
  clear_output.store(true);
  blog(LOG_INFO, "[CamSure] Video stopped pipe=%s input=%llu decoded=%llu submitted=%llu dropped=%llu resets=%llu errors=%llu",
   pipe_name.c_str(), (unsigned long long)inputs, (unsigned long long)decoded, (unsigned long long)submitted.load(), (unsigned long long)drops, (unsigned long long)resets, (unsigned long long)errors);

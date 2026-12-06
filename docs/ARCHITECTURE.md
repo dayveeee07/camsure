@@ -1,5 +1,13 @@
 # ARCHITECTURE.md
 
+## Multi-Cam OBS Dock Overhaul & Live Role Naming (`D-047`) — 2026-12-06
+
+- **Portable C++17 Dock Model (`plugins/obs-camsure/src/camera-dock-model.hpp`):** Shared between Windows (`obs-camsure.dll`), macOS (`obs-camsure.plugin`), and portable tests without Qt/libobs dependencies. Implements `sanitize_role_name`, `effective_camera_label` (falling back cleanly to the OBS source name when `role_name` is blank), `format_resolution_tag` (`4K`, `1440p`, `1080p`, `720p`), `format_bitrate_tag`, `format_latency_profile_label`, `summarize_fleet`, and `compare_fleet_cameras` (`TallyFirst` vs `NameAsc`).
+- **Source Hooks (`camera-dock.hpp`, `video-session.*`, `plugin-main.cpp`, `macos-camera.cpp`):**
+  - Exposes live decoded frame dimensions (`video_width` / `video_height`), decoder backend (`D3D11VA` / `Software` / `VideoToolbox`), `transport`, `latency_profile`, `latency_profile_editable`, `receiver_running`, `audio_enabled`, `video_live`, and `role_name` in `CameraDockStatus`.
+  - Adds `camera_dock_set_role_name`, `camera_dock_set_audio_enabled`, `camera_dock_set_latency_profile`, and `camera_dock_set_receiver_running`. Updating `role_name` preserves active Windows video/receiver sessions and refreshes macOS Bonjour advertisement live via `Receiver::rename`.
+- **Qt Dock UI (`plugins/obs-camsure/src/camera-dock.cpp`):** Pinned overview bar outside the `QScrollArea` (fleet totals, alert badge, persisted `Compact` mode, `Sort: Tally first` / `Name A–Z`, and `Fleet` batch actions) above per-camera cards with parameter chips, quick Mic/Latency/Start-Stop/Role controls, and the existing tally/crew/capability-gated drawer.
+
 ## Wireless resilience, ABR, latency profiles & `CSAO` Opus+FEC (`D-046`) — 2026-12-06
 
 - **Wi-Fi RTP pacing & selective retransmission (`CSNK` v1):**
