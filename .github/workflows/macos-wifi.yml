@@ -97,11 +97,10 @@ jobs:
           ditto -c -k --keepParent "$payload" "$RUNNER_TEMP/${{ matrix.artifact_name }}.zip"
 
       - name: Upload the plugin
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact_name }}
           path: ${{ runner.temp }}/${{ matrix.artifact_name }}.zip
-          archive: false
           if-no-files-found: error
           retention-days: 7
 
@@ -122,6 +121,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          ls -la dist
           mapfile -t zips < <(find dist -type f -name 'CamSure-Mac-*.zip' | sort)
           test "${#zips[@]}" -eq 2
           ls -lh "${zips[@]}"
