@@ -3,6 +3,8 @@
 #include "wireless-audio.hpp"
 #include "control-v2.hpp"
 #include "../src/camera-dock-model.hpp"
+#include "../src/scene-overrides.hpp"
+#include "../src/audio-feed-bus.hpp"
 
 #include <algorithm>
 #include <array>
@@ -584,6 +586,70 @@ void dock_model()
  expect(s.total == 2 && s.on_air == 1 && s.warnings == 1 && s.urgent_replies == 1, "Fleet summary");
  expect(compare_fleet_cameras(cams[1], cams[0], DockSortMode::TallyFirst), "Program sorts ahead of idle");
 }
+
+void scene_overrides()
+{
+ using namespace camsure;
+ SceneOverrideRule r;
+ r.scene_uuid = "sc-1";
+ r.camera_uuid = "cam-a";
+ r.trigger = OverrideTrigger::PreviewIfOffAir;
+ r.apply_zoom = true;
+ r.zoom = 2.5;
+ r.zoom_duration_ms = 1200;
+ expect(!should_fire_override(r, true, TallyState::Program, true), "Preview override blocked while On Air");
+ expect(should_fire_override(r, true, TallyState::Idle, true), "Preview override allowed while Off Air");
+
+ ZoomState z;
+ z.ssrc = 7;
+ z.status = 0;
+ z.nonce = 9;
+ z.minimum = 1.0f;
+ z.maximum = 4.0f;
+ RemoteCapabilities c;
+ c.smooth_zoom = true;
+ const auto smooth = plan_override_actions(r, z, c, true);
+ expect(smooth.commands.size() == 1 && smooth.commands[0].cmd == "zoom_smooth" &&
+  smooth.commands[0].val == "2.5000|1200", "Smooth zoom action planned");
+ c.smooth_zoom = false;
+ const auto fallback = plan_override_actions(r, z, c, true);
+ expect(fallback.instant_zoom == std::optional<double>(2.5), "Instant zoom fallback without czsm");
+}
+
+void audio_feed_bus()
+{
+ camsure::AudioFeedBus bus;
+ int cam_a_hits = 0, cam_b_hits = 0;
+ uint8_t last_ch = 0;
+ uint64_t last_ts = 0;
+ auto sub_a = bus.subscribe("uuid-a", [&](const camsure::AudioFeedPacket &pkt) {
+  ++cam_a_hits;
+  last_ch = pkt.channels;
+  last_ts = pkt.timestamp_ns;
+ });
+ auto sub_b = bus.subscribe("uuid-b", [&](const camsure::AudioFeedPacket &) { ++cam_b_hits; });
+
+ std::array<float, 960> left{}, right{};
+ left.fill(0.25f);
+ right.fill(-0.25f);
+ camsure::AudioFeedPacket pkt{};
+ pkt.planes[0] = left.data();
+ pkt.planes[1] = right.data();
+ pkt.frames = 960;
+ pkt.sample_rate = 48000;
+ pkt.channels = 2;
+ pkt.timestamp_ns = 424242ULL;
+
+ bus.publish("uuid-a", pkt);
+ expect(cam_a_hits == 1 && cam_b_hits == 0, "AudioFeedBus isolation failed");
+ expect(last_ch == 2 && last_ts == 424242ULL, "AudioFeedBus stereo payload mismatch");
+
+ sub_a.reset();
+ bus.publish("uuid-a", pkt);
+ expect(cam_a_hits == 1, "AudioFeedBus reset did not stop callbacks");
+ sub_b.reset();
+ expect(bus.subscriber_count("uuid-a") == 0 && bus.subscriber_count("uuid-b") == 0, "AudioFeedBus channel cleanup");
+}
 }
 
 int main()
@@ -598,7 +664,9 @@ int main()
   reorder_and_nack();
   opus_fec_and_stereo();
   dock_model();
-  std::cout << "CamSure wireless lease, H.264, CSKF, CSNK, CSC2, PCM, Opus/FEC audio, and dock model passed\n";
+  scene_overrides();
+  audio_feed_bus();
+  std::cout << "CamSure wireless lease, H.264, CSKF, CSNK, CSC2, PCM, Opus/FEC, dock model, scene overrides, and audio feed bus passed\n";
  } catch (const std::exception &error) {
   std::cerr << error.what() << '\n';
   return 1;

@@ -98,6 +98,7 @@ struct RemoteCapabilities {
  bool eis = false;
  std::vector<std::string> anti_banding_modes;
  bool torch = false;
+ bool smooth_zoom = false;
  std::vector<RemoteLensOption> lenses;
 
  bool has_focus() const { return af || focus_lock || focus_max > 0.0f; }

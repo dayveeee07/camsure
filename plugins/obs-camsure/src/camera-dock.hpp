@@ -7,6 +7,7 @@
 
 namespace camsure {
 inline constexpr char camera_source_id[] = "camsure_camera";
+inline constexpr char audio_feed_source_id[] = "camsure_audio_feed";
 
 struct CameraDockStatus {
 	std::string connection;

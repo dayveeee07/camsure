@@ -241,6 +241,7 @@ bool ControlSession::on_phone_frame(const FrameV2 &frame)
  if (const auto *v = get_str("ceis")) current_caps.eis = (*v == "1");
  if (const auto *v = get_str("cab")) current_caps.anti_banding_modes = split_char(*v, ',');
  if (const auto *v = get_str("ctorch")) current_caps.torch = (*v == "1");
+ if (const auto *v = get_str("czsm")) current_caps.smooth_zoom = (*v == "1");
  if (const auto *v = get_str("clens")) {
   for (const auto &entry : split_char(*v, ';')) {
    const size_t sep = entry.find('|');

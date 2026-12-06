@@ -204,6 +204,7 @@ bool decode_v2_payload(const std::string &payload, uint32_t ssrc, ZoomState &z, 
  if (const auto *v = get_str("ceis")) caps.eis = (*v == "1");
  if (const auto *v = get_str("cab")) caps.anti_banding_modes = split_char(*v, ',');
  if (const auto *v = get_str("ctorch")) caps.torch = (*v == "1");
+ if (const auto *v = get_str("czsm")) caps.smooth_zoom = (*v == "1");
  if (const auto *v = get_str("clens")) {
   for (const auto &entry : split_char(*v, ';')) {
    const size_t sep = entry.find('|');
@@ -318,8 +319,17 @@ bool ZoomControl::send_command(std::string cmd, std::string value, uint32_t expe
      expected_nonce == 0 || current.ssrc != expected_ssrc || current.nonce != expected_nonce) return false;
  const auto clean_cmd = sanitize_v2_value(cmd, 32);
  if (clean_cmd.empty()) return false;
- pending_cmd = PendingCmd{clean_cmd, sanitize_v2_value(value, 64), expected_ssrc, expected_nonce};
- pending_at = GetTickCount64();
+ const auto clean_val = sanitize_v2_value(value, 64);
+ const uint64_t now = GetTickCount64();
+ for (auto &item : pending_cmds) {
+  if (item.cmd == clean_cmd && item.ssrc == expected_ssrc && item.nonce == expected_nonce) {
+   item.val = clean_val;
+   item.queued_at = now;
+   return true;
+  }
+ }
+ if (pending_cmds.size() >= 16) pending_cmds.erase(pending_cmds.begin());
+ pending_cmds.push_back(PendingCmd{clean_cmd, clean_val, expected_ssrc, expected_nonce, now});
  return true;
 }
 
@@ -358,20 +368,23 @@ void ZoomControl::run(std::string pipe) noexcept {
        cue_nonce = current.nonce;
        cue_wire = crew.for_phone(cue_nonce);
 #endif
-       const bool fresh = (GetTickCount64() - pending_at < 500);
+       const uint64_t now_tick = GetTickCount64();
+       const bool fresh = (now_tick - pending_at < 500);
+       pending_cmds.erase(std::remove_if(pending_cmds.begin(), pending_cmds.end(), [&](const PendingCmd &item) {
+        return now_tick - item.queued_at >= 1500;
+       }), pending_cmds.end());
        if (pending_zoom_value && fresh) {
         zoom_val = pending_zoom_value;
         zoom_ssrc = pending_zoom_ssrc;
         zoom_nonce = pending_zoom_nonce;
         pending.reset();
         pending_zoom_value.reset();
-       } else if (pending_cmd && fresh) {
-        cmd_now = pending_cmd;
-        pending_cmd.reset();
+       } else if (!pending_cmds.empty()) {
+        cmd_now = pending_cmds.front();
+        pending_cmds.erase(pending_cmds.begin());
        } else {
         pending.reset();
         pending_zoom_value.reset();
-        pending_cmd.reset();
        }
       }
       std::ostringstream body;
@@ -451,22 +464,30 @@ void ZoomControl::run(std::string pipe) noexcept {
       put(query.data(), 0, csz1_magic); put(query.data(), 4, 5);
       { std::lock_guard<std::mutex> lock(mutex);
         if (pending && GetTickCount64() - pending_at < 500) query = *pending;
-        pending.reset(); pending_zoom_value.reset(); pending_cmd.reset(); }
+        pending.reset(); pending_zoom_value.reset(); pending_cmds.clear(); }
       if (!transfer(connection.value, query.data(), 64, true, stop)) break;
       std::array<uint8_t, 64> reply{}; ZoomState value;
       if (!transfer(connection.value, reply.data(), 64, false, stop) || !decode(reply, value)) break;
       { std::lock_guard<std::mutex> lock(mutex); current = value; current_telemetry = {}; current_caps = {}; current_controls = {}; current_crew = {}; sampled_at = GetTickCount64(); }
      }
-     for (unsigned i = 0; i < 5 && !stop.load(); ++i) {
+     bool wait_more = true;
+     {
+      std::lock_guard<std::mutex> lock(mutex);
+      wait_more = !(pending || pending_zoom_value || !pending_cmds.empty() ||
+       target_tally != sent_tally || identify_seq != sent_identify);
+     }
+     for (unsigned i = 0; wait_more && i < 5 && !stop.load(); ++i) {
       Sleep(20);
       std::lock_guard<std::mutex> lock(mutex);
-      if (pending || pending_zoom_value || pending_cmd || target_tally != sent_tally || identify_seq != sent_identify) break;
+      if (pending || pending_zoom_value || !pending_cmds.empty() ||
+          target_tally != sent_tally || identify_seq != sent_identify)
+       break;
      }
     }
    }
-   { std::lock_guard<std::mutex> lock(mutex); current = {}; current_telemetry = {}; current_caps = {}; current_controls = {}; current_crew = {}; crew.clear(); sampled_at = 0; pending.reset(); pending_zoom_value.reset(); pending_cmd.reset(); }
+   { std::lock_guard<std::mutex> lock(mutex); current = {}; current_telemetry = {}; current_caps = {}; current_controls = {}; current_crew = {}; crew.clear(); sampled_at = 0; pending.reset(); pending_zoom_value.reset(); pending_cmds.clear(); }
    for (unsigned i = 0; i < 10 && !stop.load(); ++i) Sleep(20);
   }
- } catch (...) { std::lock_guard<std::mutex> lock(mutex); current = {}; current_telemetry = {}; current_caps = {}; current_controls = {}; current_crew = {}; crew.clear(); sampled_at = 0; pending.reset(); pending_zoom_value.reset(); pending_cmd.reset(); }
+ } catch (...) { std::lock_guard<std::mutex> lock(mutex); current = {}; current_telemetry = {}; current_caps = {}; current_controls = {}; current_crew = {}; crew.clear(); sampled_at = 0; pending.reset(); pending_zoom_value.reset(); pending_cmds.clear(); }
 }
 }

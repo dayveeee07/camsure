@@ -1,5 +1,25 @@
 # ARCHITECTURE.md
 
+## Audio-Only Companion Source (`D-049`) — 2026-12-07
+
+- **Portable Fan-Out Bus (`plugins/obs-camsure/src/audio-feed-bus.hpp`):**
+  - Header-only C++17 `AudioFeedBus` maps `camera_uuid` strings to RAII `AudioFeedSubscription` handles (`reset()` guarantees no in-flight publish callback runs after unsubscribe).
+  - Windows `AudioSession` (`audio-session.cpp`) and macOS `Receiver::present_audio` (`macos-camera.cpp`) publish each submitted `obs_source_audio` block (mono float or stereo float planar at 48 kHz with exact shared `StreamClock` timestamps) to `AudioFeedBus::instance().publish(camera_uuid, packet)` using a lock-free empty-channel fast path when no companion feed is subscribed.
+- **Native Companion Source (`plugins/obs-camsure/src/audio-feed-source.hpp`, `audio-feed-source.cpp`):**
+  - Registered on both Windows (`plugin-main.cpp`) and macOS (`macos-camera.cpp`) as `camsure_audio_feed` (`CamSure Audio Feed`) with `OBS_SOURCE_AUDIO` only (`OBS_ICON_TYPE_AUDIO_INPUT`, no video flags, no canvas rendering).
+  - Subscribes to the selected `camsure_camera` UUID (`camera_uuid` property), re-emits received audio blocks via `obs_source_output_audio` without acquiring `state_mutex` inside the publish callback, enumerates available cameras by `effective_camera_label`, provides a one-click **Enable microphone on selected camera** helper, and remains excluded from `camera_source_id` Dock/tally/override tracking.
+  - **Double-audio rule:** If an operator places both a `CamSure Camera` and its `CamSure Audio Feed` in the same scene (or via a nested "Phone Mics" scene), mute the `CamSure Camera` in the OBS Audio Mixer so only the `CamSure Audio Feed` outputs to the mix.
+
+## Multi-Scene Overrides & Smooth Servo Zoom (`D-048`) — 2026-12-07
+
+- **Smooth Servo Zoom (`ZoomRamp.kt`, `CameraToEncoderExperiment.kt`, `ControlProtocolV2.kt`):**
+  - Phones advertise `czsm=1` (`RemoteCapabilities::smooth_zoom`) over `CSC2`.
+  - Receiving `cmd=zoom_smooth`, `val="<ratio>|<ms>"` runs `SmoothZoomController` on the Android Camera2 `handler` (`16 ms` ticks, smoothstep ease + logarithmic ratio interpolation) without saturating TCP. Manual slider drags or `applyRemoteZoom` cancel active ramps cleanly.
+- **Multi-Command Control Queues (`ZoomControl.cs`, `zoom-control.cpp`, `control-v2.cpp`):** Windows receiver and native plugin forward `czsm` and queue up to `16` distinct `CSC2` commands (`1500 ms` TTL) so multi-parameter scene overrides drain back-to-back without idle poll waits.
+- **Portable Scene Override Engine (`plugins/obs-camsure/src/scene-overrides.hpp`) & OBS Frontend Dispatch (`camera-dock.cpp`):**
+  - `SceneOverrideStore`, `should_fire_override`, and `plan_override_actions` enforce capability gating, clamping, smooth-vs-instant zoom fallback, master pause, and the Preview On-Air safety interlock (`OverrideTrigger::PreviewIfOffAir` skips sources currently `TallyState::Program`).
+  - `camera-dock.cpp` hooks `OBS_FRONTEND_EVENT_SCENE_CHANGED`, `OBS_FRONTEND_EVENT_PREVIEW_SCENE_CHANGED`, `OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP`, and `obs_frontend_add_save_callback` (`camsure_scene_overrides`), exposing per-camera preset speed chips, active-rule chips, **Scene Overrides** editor (**Capture Current Look**), and **Overrides: On/Paused**.
+
 ## Multi-Cam OBS Dock Overhaul & Live Role Naming (`D-047`) — 2026-12-06
 
 - **Portable C++17 Dock Model (`plugins/obs-camsure/src/camera-dock-model.hpp`):** Shared between Windows (`obs-camsure.dll`), macOS (`obs-camsure.plugin`), and portable tests without Qt/libobs dependencies. Implements `sanitize_role_name`, `effective_camera_label` (falling back cleanly to the OBS source name when `role_name` is blank), `format_resolution_tag` (`4K`, `1440p`, `1080p`, `720p`), `format_bitrate_tag`, `format_latency_profile_label`, `summarize_fleet`, and `compare_fleet_cameras` (`TallyFirst` vs `NameAsc`).

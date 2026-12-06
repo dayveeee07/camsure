@@ -1,5 +1,22 @@
 # TESTING.md
 
+## Audio-Only Companion Source (`CamSure Audio Feed`, `D-049`) — 2026-12-07
+
+- **Host & unit checks:**
+  - **Windows C++ / `libobs` (`/WX`, `RelWithDebInfo`):** Compiled `obs-camsure.dll` cleanly with `src/audio-feed-source.cpp`; `camsure-audio-feed-bus-test.exe` passed (per-UUID isolation, multi-subscriber fan-out, mono/stereo payload fidelity, re-target/RAII unsubscribe, and multi-threaded publish/unsubscribe stress); `camsure-audio-clock-test.exe`, `camsure-audio-converter-test.exe`, `camsure-opus-audio-test.exe`, `camsure-dock-model-test.exe`, and `camsure-scene-overrides-test.exe` all passed.
+  - **Real `libobs` audio-feed integration (`run-video-probe.ps1 -Audio -Wireless` & `-AudioHot -Wireless`):** Verified `camsure_audio_feed` reports `OBS_SOURCE_AUDIO`-only flags (`0x0` dimensions), enumerates live cameras, mirrors exact PCM/mute audio (`feed-blocks=591` / `374`, `feed-isolated-blocks=0`), tracks live `"Receiving audio from Synthetic video probe"` status, follows hot pause/resume cycles cleanly, and survives destroy/re-target/shutdown cleanly.
+  - **macOS portable probe & build kit:** `camsure-mac-wireless` **1/1** passed including `audio_feed_bus()`, both in-repo and from a clean temp extraction of `plugins/obs-camsure/dist/CamSure-Mac-Intel-WiFi-build-kit.zip` (**23** forward-slash entries including `src/audio-feed-bus.hpp`, `src/audio-feed-source.hpp`, and `src/audio-feed-source.cpp`).
+- **Open physical gates:** In live OBS Studio (Windows and macOS) with two active CamSure phones, add **CamSure Audio Feed** for Phone 1 into a Slides/Camera 2 scene (and a nested "Phone Mics" scene), verify Phone 1's mic audio remains live while Phone 1 tally stays **OFF AIR** (`Idle`), verify **Enable microphone on selected camera**, and verify mixer-muting the camera source prevents double audio when both are in the same scene.
+
+## Multi-Scene Overrides & Smooth Servo Zoom (`D-048`) — 2026-12-07
+
+- **Host & unit checks:**
+  - **Android (`.\gradlew.bat testDebugUnitTest lintDebug assembleDebug`):** Passed **75** unit tests across **18** suites (`0` failures, `0` skipped), including `ZoomRampTest` (`parseSmoothZoomCommand`, smoothstep logarithmic `1.0x -> 4.0x` midpoint `2.0x`, mid-ramp retargeting, cancel) and `ControlProtocolV2Test` (`czsm=1`), `0` lint errors, and debug APK assembled.
+  - **Windows C# Receiver (`dotnet build -c Release`, `--self-test`, `package-receiver.ps1`):** `0` warnings/`0` errors; all **8** `--self-test` suites passed including back-to-back `zoom_smooth` + `ev` multi-command drain in `ZoomControlSelfTest`.
+  - **Windows C++ / Qt6 / `libobs` (`/WX`, `RelWithDebInfo`):** Compiled `obs-camsure.dll` cleanly; passed `camsure-scene-overrides-test.exe` (Preview On-Air interlock, Program/Preview triggers, `czsm` smooth/instant fallback, clamping, store CRUD), `camsure-dock-model-test.exe`, `camsure-audio-clock-test.exe`, `camsure-audio-converter-test.exe`, `camsure-opus-audio-test.exe`, `camsure-decoder-test.exe`, `camsure-receiver-process-test.exe`, `run-video-probe.ps1 -Audio -Wireless` (**157** distinct frames), and `--zoom-obs-test`.
+  - **macOS portable probe & build kit:** `camsure-mac-wireless` **1/1** passed including `scene_overrides()`, both in-repo and from a clean temp extraction of `plugins/obs-camsure/dist/CamSure-Mac-Intel-WiFi-build-kit.zip` (**20** forward-slash entries including `src/scene-overrides.hpp`).
+- **Open physical gates:** On a live multi-scene OBS Studio session with physical Android phone(s), verify smooth `1×`/`1.5×`/`2×`/`3×` zoom ramps (`0.4s`/`1.2s`/`2.5s`), mid-ramp manual slider override, scene switch **Program** triggers vs **Preload in Preview** (verifying zero movement when that phone is live on Program), **Overrides: Paused**, and OBS scene collection save/reload persistence.
+
 ## Multi-Cam OBS Dock Overhaul (`D-047`) — 2026-12-06
 
 - **Host & unit checks:**

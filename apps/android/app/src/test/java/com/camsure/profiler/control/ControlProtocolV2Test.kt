@@ -105,6 +105,7 @@ class ControlProtocolV2Test {
         val fields = ControlProtocolV2.controlFields(controls, 2, "0:", lenses)
         assertEquals("2", fields["dim"])
         assertEquals("0:", fields["clkey"])
+        assertEquals("1", fields["czsm"])
         assertTrue((fields["clens"]?.length ?: 0) <= 160)
 
         val zoom = ZoomMessage(2, 99L, 0L, 55L, 1f, 4f, 1f, 1f, 1f, 0)

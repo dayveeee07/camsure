@@ -10,6 +10,7 @@
 namespace camsure {
 class AudioSession {
  obs_source_t *source;
+ std::string camera_uuid;
  std::string pipe_name;
  std::shared_ptr<StreamClock> clock;
  int latency_profile = 1; // 0 = ultra-low, 1 = balanced, 2 = stable

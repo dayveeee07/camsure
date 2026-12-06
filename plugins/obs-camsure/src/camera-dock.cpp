@@ -1,19 +1,24 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "camera-dock.hpp"
 #include "camera-dock-model.hpp"
+#include "scene-overrides.hpp"
 
 #include <obs-frontend-api.h>
 #include <obs.hpp>
 
 #include <QAbstractItemView>
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
 #include <QDockWidget>
+#include <QDoubleSpinBox>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHideEvent>
 #include <QInputDialog>
 #include <QLabel>
+#include <QListWidget>
 #include <QMenu>
 #include <QPointer>
 #include <QPushButton>
@@ -22,6 +27,7 @@
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QSpinBox>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -45,6 +51,236 @@ QTimer *preview_timer = nullptr;
 std::mutex preview_mutex;
 using PreviewCameras = std::set<std::string, std::less<>>;
 PreviewCameras preview_cameras;
+
+std::mutex override_mutex;
+SceneOverrideStore override_store;
+bool overrides_master_enabled = true;
+struct AppliedOverrideKey {
+	std::string scene_uuid;
+	uint64_t nonce = 0;
+};
+std::map<std::string, AppliedOverrideKey> applied_dedupe;
+std::string current_program_scene_uuid, current_program_scene_name;
+std::string current_preview_scene_uuid, current_preview_scene_name;
+
+OBSSource find_camera_source(const std::string &uuid)
+{
+	OBSSourceAutoRelease source = obs_get_source_by_uuid(uuid.c_str());
+	if (source && !obs_source_removed(source) && std::strcmp(obs_source_get_id(source), camera_source_id) == 0)
+		return OBSSource(source.Get());
+	return {};
+}
+
+bool dispatch_zoom(obs_source_t *source, double target_zoom, int speed_ms, const CameraDockStatus &status)
+{
+	if (!source || !status.zoom.available() || !std::isfinite(target_zoom))
+		return false;
+	const double clamped = std::clamp(target_zoom, double(status.zoom.minimum), double(status.zoom.maximum));
+	const int dur = std::clamp(speed_ms, 0, 10000);
+	if (status.telemetry.v2 && status.capabilities.smooth_zoom && dur > 0) {
+		return camera_dock_command(source, "zoom_smooth",
+			format_smooth_zoom_value(clamped, dur), status.zoom.ssrc, status.zoom.nonce);
+	}
+	return camera_dock_zoom(source, clamped, status.zoom);
+}
+
+void execute_override_rule(obs_source_t *source, const SceneOverrideRule &rule)
+{
+	if (!source || obs_source_removed(source))
+		return;
+	const CameraDockStatus status = camera_dock_status(source);
+	const PlannedOverrideActions plan = plan_override_actions(
+		rule, status.zoom, status.capabilities, status.telemetry.v2);
+	if (plan.set_audio_enabled.has_value())
+		camera_dock_set_audio_enabled(source, *plan.set_audio_enabled);
+	if (plan.instant_zoom.has_value())
+		camera_dock_zoom(source, *plan.instant_zoom, status.zoom);
+	for (const auto &action : plan.commands)
+		camera_dock_command(source, action.cmd, action.val, status.zoom.ssrc, status.zoom.nonce);
+}
+
+void sync_scene_names_state()
+{
+	OBSSourceAutoRelease prog = obs_frontend_get_current_scene();
+	OBSSourceAutoRelease prev = obs_frontend_get_current_preview_scene();
+	std::lock_guard<std::mutex> lock(override_mutex);
+	if (prog) {
+		const char *u = obs_source_get_uuid(prog);
+		const char *n = obs_source_get_name(prog);
+		current_program_scene_uuid = u ? u : "";
+		current_program_scene_name = n ? n : "";
+	} else {
+		current_program_scene_uuid.clear();
+		current_program_scene_name.clear();
+	}
+	if (prev) {
+		const char *u = obs_source_get_uuid(prev);
+		const char *n = obs_source_get_name(prev);
+		current_preview_scene_uuid = u ? u : "";
+		current_preview_scene_name = n ? n : "";
+	} else {
+		current_preview_scene_uuid.clear();
+		current_preview_scene_name.clear();
+	}
+}
+
+void apply_scene_overrides(obs_source_t *scene, bool is_preview)
+{
+	if (!scene)
+		return;
+	const char *raw_uuid = obs_source_get_uuid(scene);
+	const char *raw_name = obs_source_get_name(scene);
+	const std::string scene_uuid = raw_uuid ? raw_uuid : "";
+	const std::string scene_name = raw_name ? raw_name : "";
+	if (scene_uuid.empty())
+		return;
+
+	bool master = true;
+	{
+		std::lock_guard<std::mutex> lock(override_mutex);
+		if (is_preview) {
+			current_preview_scene_uuid = scene_uuid;
+			current_preview_scene_name = scene_name;
+		} else {
+			current_program_scene_uuid = scene_uuid;
+			current_program_scene_name = scene_name;
+		}
+		master = overrides_master_enabled;
+	}
+	if (!master)
+		return;
+
+	std::map<std::string, OBSSource> scene_cameras;
+	obs_source_enum_active_tree(scene, [](obs_source_t *, obs_source_t *child, void *data) {
+		if (!child || obs_source_removed(child))
+			return;
+		if (std::strcmp(obs_source_get_id(child), camera_source_id) != 0)
+			return;
+		const char *cuuid = obs_source_get_uuid(child);
+		if (!cuuid || !*cuuid)
+			return;
+		static_cast<std::map<std::string, OBSSource> *>(data)->try_emplace(cuuid, OBSSource(child));
+	}, &scene_cameras);
+
+	for (const auto &[cam_uuid, source] : scene_cameras) {
+		std::optional<SceneOverrideRule> rule;
+		{
+			std::lock_guard<std::mutex> lock(override_mutex);
+			rule = override_store.find(cam_uuid, scene_uuid);
+		}
+		if (!rule.has_value())
+			continue;
+
+		const CameraDockStatus st = camera_dock_status(source);
+		if (!should_fire_override(*rule, is_preview, st.tally, true))
+			continue;
+
+		{
+			std::lock_guard<std::mutex> lock(override_mutex);
+			const auto it = applied_dedupe.find(cam_uuid);
+			if (!is_preview && it != applied_dedupe.end() &&
+			    it->second.scene_uuid == scene_uuid && it->second.nonce == st.zoom.nonce) {
+				continue;
+			}
+			applied_dedupe[cam_uuid] = AppliedOverrideKey{scene_uuid, st.zoom.nonce};
+		}
+		execute_override_rule(source, *rule);
+	}
+}
+
+void save_overrides_callback(obs_data_t *save_data, bool saving, void *)
+{
+	if (!save_data)
+		return;
+	if (saving) {
+		std::vector<SceneOverrideRule> rules;
+		{
+			std::lock_guard<std::mutex> lock(override_mutex);
+			rules = override_store.all();
+		}
+		OBSDataArrayAutoRelease arr = obs_data_array_create();
+		for (const auto &rule : rules) {
+			OBSDataAutoRelease item = obs_data_create();
+			obs_data_set_string(item, "scene_uuid", rule.scene_uuid.c_str());
+			obs_data_set_string(item, "camera_uuid", rule.camera_uuid.c_str());
+			obs_data_set_string(item, "scene_name_hint", rule.scene_name_hint.c_str());
+			obs_data_set_int(item, "trigger", int(rule.trigger));
+			obs_data_set_int(item, "zoom_duration_ms", rule.zoom_duration_ms);
+			obs_data_set_bool(item, "apply_zoom", rule.apply_zoom);
+			obs_data_set_double(item, "zoom", rule.zoom);
+			obs_data_set_bool(item, "apply_mic", rule.apply_mic);
+			obs_data_set_bool(item, "mic_enabled", rule.mic_enabled);
+			obs_data_set_bool(item, "apply_exposure", rule.apply_exposure);
+			obs_data_set_bool(item, "manual_exposure", rule.manual_exposure);
+			obs_data_set_int(item, "ev", rule.ev);
+			obs_data_set_bool(item, "ae_lock", rule.ae_lock);
+			obs_data_set_int(item, "iso", rule.iso);
+			obs_data_set_int(item, "shutter_ns", rule.shutter_ns);
+			obs_data_set_bool(item, "apply_wb", rule.apply_wb);
+			obs_data_set_string(item, "wb_mode", rule.wb_mode.c_str());
+			obs_data_set_int(item, "wb_kelvin", rule.wb_kelvin);
+			obs_data_set_bool(item, "awb_lock", rule.awb_lock);
+			obs_data_set_bool(item, "apply_focus", rule.apply_focus);
+			obs_data_set_bool(item, "focus_locked", rule.focus_locked);
+			obs_data_set_double(item, "focus_dist", double(rule.focus_dist));
+			obs_data_set_bool(item, "apply_dim", rule.apply_dim);
+			obs_data_set_int(item, "screen_saver", rule.screen_saver);
+			obs_data_set_bool(item, "apply_torch", rule.apply_torch);
+			obs_data_set_bool(item, "torch", rule.torch);
+			obs_data_array_push_back(arr, item);
+		}
+		obs_data_set_array(save_data, "camsure_scene_overrides", arr);
+		return;
+	}
+
+	SceneOverrideStore loaded;
+	OBSDataArrayAutoRelease arr = obs_data_get_array(save_data, "camsure_scene_overrides");
+	if (arr) {
+		const size_t count = obs_data_array_count(arr);
+		for (size_t i = 0; i < count; ++i) {
+			OBSDataAutoRelease item = obs_data_array_item(arr, i);
+			if (!item)
+				continue;
+			SceneOverrideRule rule;
+			rule.scene_uuid = obs_data_get_string(item, "scene_uuid");
+			rule.camera_uuid = obs_data_get_string(item, "camera_uuid");
+			rule.scene_name_hint = obs_data_get_string(item, "scene_name_hint");
+			rule.trigger = obs_data_get_int(item, "trigger") == int(OverrideTrigger::PreviewIfOffAir)
+				? OverrideTrigger::PreviewIfOffAir : OverrideTrigger::Program;
+			rule.zoom_duration_ms = int(obs_data_get_int(item, "zoom_duration_ms"));
+			rule.apply_zoom = obs_data_get_bool(item, "apply_zoom");
+			rule.zoom = obs_data_get_double(item, "zoom");
+			if (!std::isfinite(rule.zoom) || rule.zoom <= 0.0) rule.zoom = 1.0;
+			rule.apply_mic = obs_data_get_bool(item, "apply_mic");
+			rule.mic_enabled = obs_data_get_bool(item, "mic_enabled");
+			rule.apply_exposure = obs_data_get_bool(item, "apply_exposure");
+			rule.manual_exposure = obs_data_get_bool(item, "manual_exposure");
+			rule.ev = int(obs_data_get_int(item, "ev"));
+			rule.ae_lock = obs_data_get_bool(item, "ae_lock");
+			rule.iso = int(obs_data_get_int(item, "iso"));
+			rule.shutter_ns = obs_data_get_int(item, "shutter_ns");
+			rule.apply_wb = obs_data_get_bool(item, "apply_wb");
+			const char *wb = obs_data_get_string(item, "wb_mode");
+			rule.wb_mode = (wb && *wb) ? wb : "auto";
+			rule.wb_kelvin = int(obs_data_get_int(item, "wb_kelvin"));
+			if (rule.wb_kelvin <= 0) rule.wb_kelvin = 4500;
+			rule.awb_lock = obs_data_get_bool(item, "awb_lock");
+			rule.apply_focus = obs_data_get_bool(item, "apply_focus");
+			rule.focus_locked = obs_data_get_bool(item, "focus_locked");
+			rule.focus_dist = float(obs_data_get_double(item, "focus_dist"));
+			rule.apply_dim = obs_data_get_bool(item, "apply_dim");
+			rule.screen_saver = int(obs_data_get_int(item, "screen_saver"));
+			rule.apply_torch = obs_data_get_bool(item, "apply_torch");
+			rule.torch = obs_data_get_bool(item, "torch");
+			loaded.upsert(std::move(rule));
+		}
+	}
+	{
+		std::lock_guard<std::mutex> lock(override_mutex);
+		override_store = std::move(loaded);
+		applied_dedupe.clear();
+	}
+}
 
 void refresh_preview_tally()
 {
@@ -202,13 +438,445 @@ QString row_frame_style(const char *accent_hex, int border_px = 3)
 		"background-color: rgba(217, 155, 30, 0.22); }").arg(QString::fromLatin1(accent_hex)).arg(border_px);
 }
 
-OBSSource find_camera_source(const std::string &uuid)
-{
-	OBSSourceAutoRelease source = obs_get_source_by_uuid(uuid.c_str());
-	if (source && !obs_source_removed(source) && std::strcmp(obs_source_get_id(source), camera_source_id) == 0)
-		return OBSSource(source.Get());
-	return {};
-}
+class SceneOverridesDialog final : public QDialog {
+	std::string camera_uuid;
+	QComboBox *scene_combo = new QComboBox(this);
+	QListWidget *rules_list = new QListWidget(this);
+	QComboBox *trigger_combo = new QComboBox(this);
+
+	QCheckBox *cb_zoom = new QCheckBox(QStringLiteral("Zoom"), this);
+	QDoubleSpinBox *spin_zoom = new QDoubleSpinBox(this);
+	QComboBox *combo_speed = new QComboBox(this);
+
+	QCheckBox *cb_mic = new QCheckBox(QStringLiteral("Microphone"), this);
+	QCheckBox *chk_mic_enabled = new QCheckBox(QStringLiteral("Receive phone microphone"), this);
+
+	QCheckBox *cb_exp = new QCheckBox(QStringLiteral("Exposure"), this);
+	QCheckBox *chk_manual_exp = new QCheckBox(QStringLiteral("Manual mode"), this);
+	QSpinBox *spin_ev = new QSpinBox(this);
+	QCheckBox *chk_ae_lock = new QCheckBox(QStringLiteral("AE Lock"), this);
+	QSpinBox *spin_iso = new QSpinBox(this);
+	QComboBox *combo_shutter = new QComboBox(this);
+
+	QCheckBox *cb_wb = new QCheckBox(QStringLiteral("White Balance"), this);
+	QComboBox *combo_wb_mode = new QComboBox(this);
+	QSpinBox *spin_kelvin = new QSpinBox(this);
+	QCheckBox *chk_awb_lock = new QCheckBox(QStringLiteral("AWB Lock"), this);
+
+	QCheckBox *cb_focus = new QCheckBox(QStringLiteral("Focus"), this);
+	QComboBox *combo_focus_mode = new QComboBox(this);
+	QDoubleSpinBox *spin_focus_dist = new QDoubleSpinBox(this);
+
+	QCheckBox *cb_dim = new QCheckBox(QStringLiteral("Screen Saver"), this);
+	QComboBox *combo_dim = new QComboBox(this);
+
+	QCheckBox *cb_torch = new QCheckBox(QStringLiteral("Torch"), this);
+	QCheckBox *chk_torch = new QCheckBox(QStringLiteral("Torch On"), this);
+
+	QLabel *status_label = new QLabel(this);
+
+	void populate_scenes()
+	{
+		scene_combo->clear();
+		obs_frontend_source_list list{};
+		obs_frontend_get_scenes(&list);
+		for (size_t i = 0; i < list.sources.num; ++i) {
+			obs_source_t *s = list.sources.array[i];
+			if (!s) continue;
+			const char *su = obs_source_get_uuid(s);
+			const char *sn = obs_source_get_name(s);
+			if (su && *su)
+				scene_combo->addItem(QString::fromUtf8(sn ? sn : "Scene"), QString::fromUtf8(su));
+		}
+		obs_frontend_source_list_free(&list);
+
+		std::string cur_uuid;
+		{
+			std::lock_guard<std::mutex> lock(override_mutex);
+			cur_uuid = current_program_scene_uuid;
+		}
+		if (!cur_uuid.empty()) {
+			const int idx = scene_combo->findData(QString::fromStdString(cur_uuid));
+			if (idx >= 0) scene_combo->setCurrentIndex(idx);
+		}
+	}
+
+	void refresh_rules_list()
+	{
+		rules_list->clear();
+		std::vector<SceneOverrideRule> rules;
+		{
+			std::lock_guard<std::mutex> lock(override_mutex);
+			rules = override_store.for_camera(camera_uuid);
+		}
+		for (const auto &r : rules) {
+			QString sname = QString::fromStdString(r.scene_name_hint);
+			const int idx = scene_combo->findData(QString::fromStdString(r.scene_uuid));
+			if (idx >= 0) sname = scene_combo->itemText(idx);
+			if (sname.isEmpty()) sname = QString::fromStdString(r.scene_uuid);
+			const QString trig = r.trigger == OverrideTrigger::PreviewIfOffAir
+				? QStringLiteral("Preview") : QStringLiteral("Program");
+			auto *item = new QListWidgetItem(
+				QStringLiteral("%1 [%2]: %3").arg(sname, trig, QString::fromStdString(describe_rule_summary(r))));
+			item->setData(Qt::UserRole, QString::fromStdString(r.scene_uuid));
+			rules_list->addItem(item);
+		}
+	}
+
+	void load_rule_for_selected_scene()
+	{
+		const std::string suuid = scene_combo->currentData().toString().toStdString();
+		std::optional<SceneOverrideRule> existing;
+		{
+			std::lock_guard<std::mutex> lock(override_mutex);
+			existing = override_store.find(camera_uuid, suuid);
+		}
+		if (!existing) {
+			cb_zoom->setChecked(false);
+			cb_mic->setChecked(false);
+			cb_exp->setChecked(false);
+			cb_wb->setChecked(false);
+			cb_focus->setChecked(false);
+			cb_dim->setChecked(false);
+			cb_torch->setChecked(false);
+			trigger_combo->setCurrentIndex(0);
+			combo_speed->setCurrentIndex(2); // Smooth 1200ms
+			return;
+		}
+		const SceneOverrideRule &r = *existing;
+		trigger_combo->setCurrentIndex(r.trigger == OverrideTrigger::PreviewIfOffAir ? 1 : 0);
+		cb_zoom->setChecked(r.apply_zoom);
+		spin_zoom->setValue(r.zoom);
+		const int sidx = combo_speed->findData(r.zoom_duration_ms);
+		combo_speed->setCurrentIndex(sidx >= 0 ? sidx : 2);
+
+		cb_mic->setChecked(r.apply_mic);
+		chk_mic_enabled->setChecked(r.mic_enabled);
+
+		cb_exp->setChecked(r.apply_exposure);
+		chk_manual_exp->setChecked(r.manual_exposure);
+		spin_ev->setValue(r.ev);
+		chk_ae_lock->setChecked(r.ae_lock);
+		if (r.iso > 0) spin_iso->setValue(r.iso);
+		if (r.shutter_ns > 0) {
+			const int sh_idx = combo_shutter->findData(QVariant::fromValue(qlonglong(r.shutter_ns)));
+			if (sh_idx >= 0) {
+				combo_shutter->setCurrentIndex(sh_idx);
+			} else {
+				combo_shutter->addItem(shutter_text(r.shutter_ns), QVariant::fromValue(qlonglong(r.shutter_ns)));
+				combo_shutter->setCurrentIndex(combo_shutter->count() - 1);
+			}
+		}
+
+		cb_wb->setChecked(r.apply_wb);
+		const int wb_idx = combo_wb_mode->findData(QString::fromStdString(r.wb_mode));
+		if (wb_idx >= 0) combo_wb_mode->setCurrentIndex(wb_idx);
+		spin_kelvin->setValue(std::clamp(r.wb_kelvin, 2500, 8000));
+		chk_awb_lock->setChecked(r.awb_lock);
+
+		cb_focus->setChecked(r.apply_focus);
+		if (r.focus_dist >= 0.0f) {
+			combo_focus_mode->setCurrentIndex(2);
+			spin_focus_dist->setValue(double(r.focus_dist));
+		} else {
+			combo_focus_mode->setCurrentIndex(r.focus_locked ? 1 : 0);
+		}
+
+		cb_dim->setChecked(r.apply_dim);
+		combo_dim->setCurrentIndex(std::clamp(r.screen_saver, 0, 2));
+
+		cb_torch->setChecked(r.apply_torch);
+		chk_torch->setChecked(r.torch);
+	}
+
+	SceneOverrideRule build_rule() const
+	{
+		SceneOverrideRule r;
+		r.scene_uuid = scene_combo->currentData().toString().toStdString();
+		r.camera_uuid = camera_uuid;
+		r.scene_name_hint = scene_combo->currentText().toStdString();
+		r.trigger = trigger_combo->currentData().toInt() == int(OverrideTrigger::PreviewIfOffAir)
+			? OverrideTrigger::PreviewIfOffAir : OverrideTrigger::Program;
+		r.zoom_duration_ms = combo_speed->currentData().toInt();
+
+		r.apply_zoom = cb_zoom->isChecked();
+		r.zoom = spin_zoom->value();
+
+		r.apply_mic = cb_mic->isChecked();
+		r.mic_enabled = chk_mic_enabled->isChecked();
+
+		r.apply_exposure = cb_exp->isChecked();
+		r.manual_exposure = chk_manual_exp->isChecked();
+		r.ev = spin_ev->value();
+		r.ae_lock = chk_ae_lock->isChecked();
+		r.iso = spin_iso->value();
+		r.shutter_ns = combo_shutter->currentData().toLongLong();
+
+		r.apply_wb = cb_wb->isChecked();
+		r.wb_mode = combo_wb_mode->currentData().toString().toStdString();
+		r.wb_kelvin = spin_kelvin->value();
+		r.awb_lock = chk_awb_lock->isChecked();
+
+		r.apply_focus = cb_focus->isChecked();
+		const int fmode = combo_focus_mode->currentData().toInt();
+		if (fmode == 2) {
+			r.focus_dist = float(spin_focus_dist->value());
+			r.focus_locked = false;
+		} else {
+			r.focus_dist = -1.0f;
+			r.focus_locked = (fmode == 1);
+		}
+
+		r.apply_dim = cb_dim->isChecked();
+		r.screen_saver = combo_dim->currentData().toInt();
+
+		r.apply_torch = cb_torch->isChecked();
+		r.torch = chk_torch->isChecked();
+		return r;
+	}
+
+	void capture_current_look()
+	{
+		OBSSource source = find_camera_source(camera_uuid);
+		if (!source) {
+			status_label->setText(QStringLiteral("Camera source unavailable."));
+			return;
+		}
+		const CameraDockStatus st = camera_dock_status(source);
+		if (st.zoom.available()) {
+			cb_zoom->setChecked(true);
+			spin_zoom->setValue(std::clamp(st.zoom_value, 0.5, 20.0));
+		}
+		cb_mic->setChecked(true);
+		chk_mic_enabled->setChecked(st.audio_enabled);
+
+		if (st.telemetry.v2) {
+			if (st.capabilities.has_exposure()) {
+				cb_exp->setChecked(true);
+				chk_manual_exp->setChecked(st.controls.manual_exposure);
+				spin_ev->setValue(st.controls.ev);
+				chk_ae_lock->setChecked(st.controls.ae_lock);
+				if (st.controls.iso > 0) spin_iso->setValue(st.controls.iso);
+				if (st.controls.shutter_ns > 0) {
+					const int sh_idx = combo_shutter->findData(QVariant::fromValue(qlonglong(st.controls.shutter_ns)));
+					if (sh_idx >= 0) {
+						combo_shutter->setCurrentIndex(sh_idx);
+					} else {
+						combo_shutter->addItem(shutter_text(st.controls.shutter_ns),
+							QVariant::fromValue(qlonglong(st.controls.shutter_ns)));
+						combo_shutter->setCurrentIndex(combo_shutter->count() - 1);
+					}
+				}
+			}
+			if (st.capabilities.wb_modes.size() > 1 || st.capabilities.awb_lock) {
+				cb_wb->setChecked(true);
+				const int wb_idx = combo_wb_mode->findData(QString::fromStdString(st.controls.wb_mode));
+				if (wb_idx >= 0) combo_wb_mode->setCurrentIndex(wb_idx);
+				spin_kelvin->setValue(std::clamp(st.controls.wb_kelvin, 2500, 8000));
+				chk_awb_lock->setChecked(st.controls.awb_lock);
+			}
+			if (st.capabilities.has_focus()) {
+				cb_focus->setChecked(true);
+				if (st.controls.focus_dist >= 0.0f) {
+					combo_focus_mode->setCurrentIndex(2);
+					spin_focus_dist->setValue(double(st.controls.focus_dist));
+				} else {
+					combo_focus_mode->setCurrentIndex(st.controls.focus_locked ? 1 : 0);
+				}
+			}
+			cb_dim->setChecked(true);
+			combo_dim->setCurrentIndex(std::clamp(st.controls.screen_saver, 0, 2));
+			if (st.capabilities.torch) {
+				cb_torch->setChecked(true);
+				chk_torch->setChecked(st.controls.torch);
+			}
+		}
+		status_label->setText(QStringLiteral("Captured current look — review checkboxes and click Save Rule."));
+	}
+
+public:
+	SceneOverridesDialog(std::string cam_uuid, const QString &label, QWidget *parent)
+		: QDialog(parent), camera_uuid(std::move(cam_uuid))
+	{
+		setAttribute(Qt::WA_DeleteOnClose);
+		setWindowTitle(QStringLiteral("Scene Overrides · %1").arg(label));
+		resize(460, 560);
+
+		auto *root = new QVBoxLayout(this);
+		root->setSpacing(6);
+
+		auto *saved_lbl = new QLabel(QStringLiteral("Saved rules for this camera (click to edit):"), this);
+		root->addWidget(saved_lbl);
+		rules_list->setMaximumHeight(95);
+		root->addWidget(rules_list);
+
+		auto *scene_row = new QHBoxLayout;
+		scene_row->addWidget(new QLabel(QStringLiteral("OBS Scene:"), this));
+		scene_row->addWidget(scene_combo, 1);
+		auto *capture_btn = new QPushButton(QStringLiteral("Capture Current Look"), this);
+		capture_btn->setAutoDefault(false);
+		connect(capture_btn, &QPushButton::clicked, this, [this]() { capture_current_look(); });
+		scene_row->addWidget(capture_btn);
+		root->addLayout(scene_row);
+
+		auto *trig_row = new QHBoxLayout;
+		trig_row->addWidget(new QLabel(QStringLiteral("Trigger:"), this));
+		trigger_combo->addItem(QStringLiteral("On scene switch (Program)"), int(OverrideTrigger::Program));
+		trigger_combo->addItem(QStringLiteral("Preload in Preview (if camera off air)"), int(OverrideTrigger::PreviewIfOffAir));
+		trig_row->addWidget(trigger_combo, 1);
+		root->addLayout(trig_row);
+
+		// Zoom
+		auto *zoom_row = new QHBoxLayout;
+		zoom_row->addWidget(cb_zoom);
+		spin_zoom->setRange(0.5, 20.0);
+		spin_zoom->setSingleStep(0.1);
+		spin_zoom->setDecimals(2);
+		spin_zoom->setValue(1.0);
+		spin_zoom->setSuffix(QStringLiteral("×"));
+		zoom_row->addWidget(spin_zoom);
+		combo_speed->addItem(QStringLiteral("Instant (0 ms)"), 0);
+		combo_speed->addItem(QStringLiteral("Fast (0.4 s)"), 400);
+		combo_speed->addItem(QStringLiteral("Smooth (1.2 s)"), 1200);
+		combo_speed->addItem(QStringLiteral("Slow (2.5 s)"), 2500);
+		combo_speed->setCurrentIndex(2);
+		zoom_row->addWidget(combo_speed, 1);
+		root->addLayout(zoom_row);
+
+		// Mic
+		auto *mic_row = new QHBoxLayout;
+		mic_row->addWidget(cb_mic);
+		mic_row->addWidget(chk_mic_enabled, 1);
+		root->addLayout(mic_row);
+
+		// Exposure
+		auto *exp_row = new QHBoxLayout;
+		exp_row->addWidget(cb_exp);
+		exp_row->addWidget(chk_manual_exp);
+		spin_ev->setRange(-24, 24);
+		spin_ev->setPrefix(QStringLiteral("EV "));
+		exp_row->addWidget(spin_ev);
+		exp_row->addWidget(chk_ae_lock);
+		root->addLayout(exp_row);
+
+		auto *exp_manual_row = new QHBoxLayout;
+		exp_manual_row->addSpacing(22);
+		spin_iso->setRange(25, 12800);
+		spin_iso->setValue(400);
+		spin_iso->setPrefix(QStringLiteral("ISO "));
+		exp_manual_row->addWidget(spin_iso);
+		for (const int64_t ns : {33'333'333LL, 20'000'000LL, 16'666'667LL, 10'000'000LL, 8'333'333LL, 4'000'000LL})
+			combo_shutter->addItem(shutter_text(ns), QVariant::fromValue(qlonglong(ns)));
+		combo_shutter->setCurrentIndex(2); // 1/60s
+		exp_manual_row->addWidget(combo_shutter, 1);
+		root->addLayout(exp_manual_row);
+
+		// White balance
+		auto *wb_row = new QHBoxLayout;
+		wb_row->addWidget(cb_wb);
+		for (const char *id : {"auto", "daylight", "cloudy", "shade", "incandescent", "fluorescent", "warm_fluorescent", "manual"})
+			combo_wb_mode->addItem(wb_label(id), QString::fromLatin1(id));
+		wb_row->addWidget(combo_wb_mode, 1);
+		spin_kelvin->setRange(2500, 8000);
+		spin_kelvin->setSingleStep(100);
+		spin_kelvin->setValue(4500);
+		spin_kelvin->setSuffix(QStringLiteral("K"));
+		wb_row->addWidget(spin_kelvin);
+		wb_row->addWidget(chk_awb_lock);
+		root->addLayout(wb_row);
+
+		// Focus
+		auto *focus_row = new QHBoxLayout;
+		focus_row->addWidget(cb_focus);
+		combo_focus_mode->addItem(QStringLiteral("AF Trigger"), 0);
+		combo_focus_mode->addItem(QStringLiteral("Lock Focus"), 1);
+		combo_focus_mode->addItem(QStringLiteral("Manual (Diopters)"), 2);
+		focus_row->addWidget(combo_focus_mode, 1);
+		spin_focus_dist->setRange(0.0, 20.0);
+		spin_focus_dist->setSingleStep(0.25);
+		spin_focus_dist->setSuffix(QStringLiteral(" D"));
+		focus_row->addWidget(spin_focus_dist);
+		root->addLayout(focus_row);
+
+		// Dim + Torch
+		auto *opt_row = new QHBoxLayout;
+		opt_row->addWidget(cb_dim);
+		combo_dim->addItem(QStringLiteral("Normal (0)"), 0);
+		combo_dim->addItem(QStringLiteral("Dim (1)"), 1);
+		combo_dim->addItem(QStringLiteral("Black (2)"), 2);
+		opt_row->addWidget(combo_dim);
+		opt_row->addWidget(cb_torch);
+		opt_row->addWidget(chk_torch);
+		opt_row->addStretch(1);
+		root->addLayout(opt_row);
+
+		status_label->setWordWrap(true);
+		root->addWidget(status_label);
+
+		auto *btns = new QHBoxLayout;
+		auto *save_btn = new QPushButton(QStringLiteral("Save Rule"), this);
+		auto *apply_btn = new QPushButton(QStringLiteral("Apply Now"), this);
+		auto *del_btn = new QPushButton(QStringLiteral("Delete"), this);
+		auto *close_btn = new QPushButton(QStringLiteral("Close"), this);
+		save_btn->setAutoDefault(false);
+		apply_btn->setAutoDefault(false);
+		del_btn->setAutoDefault(false);
+		close_btn->setAutoDefault(false);
+		btns->addWidget(save_btn);
+		btns->addWidget(apply_btn);
+		btns->addWidget(del_btn);
+		btns->addStretch(1);
+		btns->addWidget(close_btn);
+		root->addLayout(btns);
+
+		connect(scene_combo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+			load_rule_for_selected_scene();
+		});
+		connect(rules_list, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
+			if (!item) return;
+			const int idx = scene_combo->findData(item->data(Qt::UserRole));
+			if (idx >= 0) scene_combo->setCurrentIndex(idx);
+		});
+		connect(save_btn, &QPushButton::clicked, this, [this]() {
+			SceneOverrideRule r = build_rule();
+			if (r.scene_uuid.empty()) return;
+			{
+				std::lock_guard<std::mutex> lock(override_mutex);
+				if (r.has_any_override())
+					override_store.upsert(r);
+				else
+					override_store.remove(camera_uuid, r.scene_uuid);
+				applied_dedupe.erase(camera_uuid);
+			}
+			refresh_rules_list();
+			status_label->setText(r.has_any_override()
+				? QStringLiteral("Rule saved. Remember to save your OBS scene collection.")
+				: QStringLiteral("Rule cleared (no override checkboxes were checked)."));
+		});
+		connect(apply_btn, &QPushButton::clicked, this, [this]() {
+			if (OBSSource source = find_camera_source(camera_uuid)) {
+				execute_override_rule(source, build_rule());
+				status_label->setText(QStringLiteral("Applied override settings to camera now."));
+			}
+		});
+		connect(del_btn, &QPushButton::clicked, this, [this]() {
+			const std::string suuid = scene_combo->currentData().toString().toStdString();
+			{
+				std::lock_guard<std::mutex> lock(override_mutex);
+				override_store.remove(camera_uuid, suuid);
+				applied_dedupe.erase(camera_uuid);
+			}
+			load_rule_for_selected_scene();
+			refresh_rules_list();
+			status_label->setText(QStringLiteral("Rule deleted for selected scene."));
+		});
+		connect(close_btn, &QPushButton::clicked, this, &QDialog::close);
+
+		populate_scenes();
+		refresh_rules_list();
+		load_rule_for_selected_scene();
+	}
+};
 
 class CameraRow final : public QFrame {
 	std::string uuid;
@@ -221,12 +889,14 @@ class CameraRow final : public QFrame {
 	QLabel *transport_chip = new QLabel(this);
 	QLabel *stream_chip = new QLabel(this);
 	QLabel *lens_chip = new QLabel(this);
+	QLabel *scene_rule_chip = new QLabel(this);
 	QLabel *battery_chip = new QLabel(this);
 	QLabel *thermal_chip = new QLabel(this);
 	QLabel *drops_chip = new QLabel(this);
 
 	QPushButton *mic_toggle = new QPushButton(QStringLiteral("Mic Off"), this);
 	QComboBox *latency_combo = new QComboBox(this);
+	QPushButton *scenes_btn = new QPushButton(QStringLiteral("Scenes"), this);
 	QPushButton *identify = new QPushButton(QStringLiteral("Identify"), this);
 	QPushButton *dim_btn = new QPushButton(QStringLiteral("Dim"), this);
 	QPushButton *cue_button = new QPushButton(QStringLiteral("Send cue"), this);
@@ -260,6 +930,9 @@ class CameraRow final : public QFrame {
 	QWidget *zoom_row_widget = new QWidget(this);
 	QSlider *zoom = new QSlider(Qt::Horizontal, zoom_row_widget);
 	QLabel *zoom_readout = new QLabel(zoom_row_widget);
+	QComboBox *zoom_speed_combo = new QComboBox(zoom_row_widget);
+	struct ZoomPresetBtn { double ratio; QPushButton *btn; };
+	std::vector<ZoomPresetBtn> zoom_preset_btns;
 
 	QWidget *drawer = new QWidget(this);
 
@@ -300,6 +973,7 @@ class CameraRow final : public QFrame {
 	QPushButton *torch_btn = new QPushButton(QStringLiteral("Torch Off"), color_box);
 
 	ZoomState zoom_state;
+	CameraDockStatus last_status;
 	RemoteCapabilities last_caps;
 	RemoteControlState last_ctrl;
 	std::string last_obs_name;
@@ -356,6 +1030,12 @@ class CameraRow final : public QFrame {
 				camera_dock_set_role_name(source, text.toStdString());
 		});
 		editor->open();
+	}
+
+	void open_scenes_dialog()
+	{
+		auto *dlg = new SceneOverridesDialog(uuid, name->text(), this);
+		dlg->show();
 	}
 
 	void open_cue_editor(CueMode mode, const ZoomState &expected)
@@ -540,6 +1220,34 @@ class CameraRow final : public QFrame {
 			lens_chip->setStyleSheet(chip_style(default_chip_bg, default_chip_border));
 		}
 
+		std::optional<SceneOverrideRule> active_rule;
+		std::string active_scene_name;
+		bool master = true;
+		{
+			std::lock_guard<std::mutex> lock(override_mutex);
+			master = overrides_master_enabled;
+			if (status.tally == TallyState::Preview && !current_preview_scene_uuid.empty()) {
+				active_rule = override_store.find(uuid, current_preview_scene_uuid);
+				active_scene_name = current_preview_scene_name;
+			}
+			if (!active_rule && !current_program_scene_uuid.empty()) {
+				active_rule = override_store.find(uuid, current_program_scene_uuid);
+				active_scene_name = current_program_scene_name;
+			}
+		}
+		scene_rule_chip->setVisible(active_rule.has_value());
+		if (active_rule.has_value()) {
+			const QString summary = QString::fromStdString(describe_rule_summary(*active_rule));
+			const QString sname = QString::fromStdString(active_scene_name);
+			if (master) {
+				scene_rule_chip->setText(QStringLiteral("Scene: %1 · %2").arg(sname, summary));
+				scene_rule_chip->setStyleSheet(chip_style("rgba(30, 136, 229, 0.20)", "rgba(66, 165, 245, 0.55)"));
+			} else {
+				scene_rule_chip->setText(QStringLiteral("Paused · %1").arg(sname));
+				scene_rule_chip->setStyleSheet(chip_style(default_chip_bg, default_chip_border));
+			}
+		}
+
 		const bool has_battery = status.telemetry.v2 && status.telemetry.battery_pct >= 0;
 		battery_chip->setVisible(has_battery);
 		if (has_battery) {
@@ -640,7 +1348,7 @@ public:
 		// Live parameter chip rows (visible in both Compact and Full modes)
 		auto *chip_row_1 = new QHBoxLayout;
 		chip_row_1->setSpacing(4);
-		for (auto *chip : {transport_chip, stream_chip, lens_chip}) {
+		for (auto *chip : {transport_chip, stream_chip, lens_chip, scene_rule_chip}) {
 			chip->setTextFormat(Qt::PlainText);
 			chip->hide();
 			chip_row_1->addWidget(chip);
@@ -679,6 +1387,11 @@ public:
 				camera_dock_set_latency_profile(source, latency_combo->itemData(idx).toString().toStdString());
 		});
 		quick_row->addWidget(latency_combo);
+
+		scenes_btn->setAutoDefault(false);
+		scenes_btn->setToolTip(QStringLiteral("Configure automatic look & smooth zoom rules per OBS scene"));
+		connect(scenes_btn, &QPushButton::clicked, this, [this]() { open_scenes_dialog(); });
+		quick_row->addWidget(scenes_btn);
 
 		identify->setAutoDefault(false);
 		identify->setToolTip(QStringLiteral("Flash this camera's name on the phone screen"));
@@ -759,14 +1472,41 @@ public:
 			layout->addWidget(label);
 		}
 
-		auto *zoom_layout = new QHBoxLayout(zoom_row_widget);
-		zoom_layout->setContentsMargins(0, 0, 0, 0);
+		// Zoom slider + smooth servo presets
+		auto *zoom_outer = new QVBoxLayout(zoom_row_widget);
+		zoom_outer->setContentsMargins(0, 0, 0, 0);
+		zoom_outer->setSpacing(3);
+		auto *zoom_layout = new QHBoxLayout;
 		auto *zoom_label = new QLabel(QStringLiteral("&Zoom"), zoom_row_widget);
 		zoom_label->setBuddy(zoom);
 		zoom_layout->addWidget(zoom_label);
 		zoom_layout->addWidget(zoom, 1);
 		zoom_readout->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 		zoom_layout->addWidget(zoom_readout);
+		zoom_outer->addLayout(zoom_layout);
+
+		auto *servo_layout = new QHBoxLayout;
+		servo_layout->setSpacing(4);
+		zoom_speed_combo->addItem(QStringLiteral("Instant"), 0);
+		zoom_speed_combo->addItem(QStringLiteral("Fast 0.4s"), 400);
+		zoom_speed_combo->addItem(QStringLiteral("Smooth 1.2s"), 1200);
+		zoom_speed_combo->addItem(QStringLiteral("Slow 2.5s"), 2500);
+		zoom_speed_combo->setCurrentIndex(2); // Smooth 1.2s
+		zoom_speed_combo->setToolTip(QStringLiteral("Servo glide speed for zoom preset buttons"));
+		servo_layout->addWidget(zoom_speed_combo);
+		for (const double ratio : {1.0, 1.5, 2.0, 3.0}) {
+			auto *btn = new QPushButton(QStringLiteral("%1×").arg(ratio, 0, 'g', 2), zoom_row_widget);
+			btn->setAutoDefault(false);
+			btn->setMinimumWidth(36);
+			connect(btn, &QPushButton::clicked, this, [this, ratio]() {
+				if (OBSSource source = find_camera_source(uuid))
+					dispatch_zoom(source, ratio, zoom_speed_combo->currentData().toInt(), last_status);
+			});
+			servo_layout->addWidget(btn);
+			zoom_preset_btns.push_back({ratio, btn});
+		}
+		servo_layout->addStretch(1);
+		zoom_outer->addLayout(servo_layout);
 		layout->addWidget(zoom_row_widget);
 
 		zoom->setSingleStep(1);
@@ -1151,6 +1891,7 @@ public:
 
 	void update_status(const std::string &obs_name, const CameraDockStatus &status)
 	{
+		last_status = status;
 		last_obs_name = obs_name;
 		last_role_name = status.role_name;
 		last_v2 = status.telemetry.v2;
@@ -1165,6 +1906,13 @@ public:
 		if (custom_role)
 			source_sublabel->setText(QStringLiteral("Source: %1").arg(QString::fromStdString(obs_name)));
 		role_btn->setText(status.role_name.empty() ? QStringLiteral("Role") : QStringLiteral("✎ Role"));
+
+		size_t rule_count = 0;
+		{
+			std::lock_guard<std::mutex> lock(override_mutex);
+			rule_count = override_store.count_for_camera(uuid);
+		}
+		scenes_btn->setText(rule_count > 0 ? QStringLiteral("Scenes (%1)").arg(rule_count) : QStringLiteral("Scenes"));
 
 		const char *accent = "#5a6270";
 		switch (status.tally) {
@@ -1249,6 +1997,12 @@ public:
 			const int maximum = valid_range ? int(std::floor(double(state.maximum) * zoom_units + 0.0001)) : 0;
 			const bool enabled = valid_range && maximum > minimum;
 			zoom->setEnabled(enabled);
+			zoom_speed_combo->setEnabled(enabled);
+			for (const auto &preset : zoom_preset_btns) {
+				const bool in_range = enabled && preset.ratio >= double(state.minimum) - 0.01 &&
+					preset.ratio <= double(state.maximum) + 0.01;
+				preset.btn->setEnabled(in_range);
+			}
 			const auto help = QString::fromStdString(state.describe());
 			zoom->setToolTip(help);
 			zoom_readout->setToolTip(help);
@@ -1277,6 +2031,7 @@ class CameraDock final : public QWidget {
 	QLabel *fleet_summary_label = new QLabel(QStringLiteral("0 Cameras"), overview_header);
 	QLabel *fleet_alert_pill = new QLabel(overview_header);
 	QPushButton *compact_btn = new QPushButton(QStringLiteral("Compact"), overview_header);
+	QPushButton *overrides_btn = new QPushButton(QStringLiteral("Overrides: On"), overview_header);
 	QComboBox *sort_combo = new QComboBox(overview_header);
 	QPushButton *fleet_btn = new QPushButton(QStringLiteral("Fleet"), overview_header);
 	QMenu *fleet_menu = new QMenu(fleet_btn);
@@ -1406,6 +2161,11 @@ public:
 		compact_mode = settings.value(QStringLiteral("compactMode"), false).toBool();
 		const int saved_sort = settings.value(QStringLiteral("sortMode"), int(DockSortMode::TallyFirst)).toInt();
 		sort_mode = saved_sort == int(DockSortMode::NameAsc) ? DockSortMode::NameAsc : DockSortMode::TallyFirst;
+		const bool ov_enabled = settings.value(QStringLiteral("sceneOverridesEnabled"), true).toBool();
+		{
+			std::lock_guard<std::mutex> lock(override_mutex);
+			overrides_master_enabled = ov_enabled;
+		}
 
 		auto *root = new QVBoxLayout(this);
 		root->setContentsMargins(0, 0, 0, 0);
@@ -1445,6 +2205,23 @@ public:
 				row->set_compact_mode(compact_mode);
 		});
 		controls_row->addWidget(compact_btn);
+
+		overrides_btn->setCheckable(true);
+		overrides_btn->setChecked(ov_enabled);
+		overrides_btn->setText(ov_enabled ? QStringLiteral("Overrides: On") : QStringLiteral("Overrides: Paused"));
+		overrides_btn->setAutoDefault(false);
+		overrides_btn->setToolTip(QStringLiteral("Enable or pause automatic per-scene camera overrides"));
+		connect(overrides_btn, &QPushButton::toggled, this, [this](bool checked) {
+			{
+				std::lock_guard<std::mutex> lock(override_mutex);
+				overrides_master_enabled = checked;
+			}
+			overrides_btn->setText(checked ? QStringLiteral("Overrides: On") : QStringLiteral("Overrides: Paused"));
+			QSettings s(QStringLiteral("CamSure"), QStringLiteral("OBS Camera Dock"));
+			s.setValue(QStringLiteral("sceneOverridesEnabled"), checked);
+			refresh();
+		});
+		controls_row->addWidget(overrides_btn);
 
 		sort_combo->addItem(QStringLiteral("Sort: Tally first"), int(DockSortMode::TallyFirst));
 		sort_combo->addItem(QStringLiteral("Sort: Name A–Z"), int(DockSortMode::NameAsc));
@@ -1498,11 +2275,31 @@ public:
 
 void frontend_event(obs_frontend_event event, void *)
 {
-	if (event == OBS_FRONTEND_EVENT_EXIT)
+	if (event == OBS_FRONTEND_EVENT_EXIT) {
 		unregister_camera_dock();
-	else if (event == OBS_FRONTEND_EVENT_PREVIEW_SCENE_CHANGED || event == OBS_FRONTEND_EVENT_STUDIO_MODE_ENABLED ||
-		event == OBS_FRONTEND_EVENT_STUDIO_MODE_DISABLED)
+	} else if (event == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP) {
+		std::lock_guard<std::mutex> lock(override_mutex);
+		override_store.clear();
+		applied_dedupe.clear();
+		current_program_scene_uuid.clear();
+		current_program_scene_name.clear();
+		current_preview_scene_uuid.clear();
+		current_preview_scene_name.clear();
+	} else if (event == OBS_FRONTEND_EVENT_SCENE_CHANGED) {
 		refresh_preview_tally();
+		OBSSourceAutoRelease scene = obs_frontend_get_current_scene();
+		apply_scene_overrides(scene, false);
+	} else if (event == OBS_FRONTEND_EVENT_PREVIEW_SCENE_CHANGED) {
+		refresh_preview_tally();
+		OBSSourceAutoRelease scene = obs_frontend_get_current_preview_scene();
+		apply_scene_overrides(scene, true);
+	} else if (event == OBS_FRONTEND_EVENT_STUDIO_MODE_ENABLED ||
+		event == OBS_FRONTEND_EVENT_STUDIO_MODE_DISABLED ||
+		event == OBS_FRONTEND_EVENT_FINISHED_LOADING ||
+		event == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED) {
+		refresh_preview_tally();
+		sync_scene_names_state();
+	}
 }
 }
 
@@ -1536,6 +2333,8 @@ void register_camera_dock()
 				if (dock_window->isFloating()) dock_window->activateWindow();
 			});
 		}
+		sync_scene_names_state();
+		obs_frontend_add_save_callback(save_overrides_callback, nullptr);
 		obs_frontend_add_event_callback(frontend_event, nullptr);
 		preview_timer = new QTimer(dock);
 		QObject::connect(preview_timer, &QTimer::timeout, dock, refresh_preview_tally);
@@ -1559,6 +2358,12 @@ void unregister_camera_dock()
 		std::lock_guard<std::mutex> lock(preview_mutex);
 		preview_cameras.clear();
 	}
+	{
+		std::lock_guard<std::mutex> lock(override_mutex);
+		override_store.clear();
+		applied_dedupe.clear();
+	}
+	obs_frontend_remove_save_callback(save_overrides_callback, nullptr);
 	obs_frontend_remove_event_callback(frontend_event, nullptr);
 	obs_frontend_remove_dock(dock_id);
 }

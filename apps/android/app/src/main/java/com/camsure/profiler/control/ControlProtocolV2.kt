@@ -194,6 +194,7 @@ object ControlProtocolV2 {
         map["ceis"] = if (controls.videoStabilizationSupported) "1" else "0"
         if (controls.antiBandingModes.isNotEmpty()) map["cab"] = controls.antiBandingModes.joinToString(",") { it.id }
         map["ctorch"] = if (controls.torch) "1" else "0"
+        map["czsm"] = "1"
 
         if (lensOptions.isNotEmpty()) {
             val encodedLenses = buildString {

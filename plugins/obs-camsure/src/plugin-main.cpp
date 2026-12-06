@@ -10,6 +10,7 @@
 #include "video-session.hpp"
 #include "receiver-process.hpp"
 #include "audio-session.hpp"
+#include "audio-feed-source.hpp"
 #include "zoom-control.hpp"
 #include "camera-dock.hpp"
 #include "camera-dock-model.hpp"
@@ -633,6 +634,9 @@ bool obs_module_load(void)
 
 	info.icon_type = OBS_ICON_TYPE_CAMERA;
 	obs_register_source(&info);
+	camsure::register_audio_feed_source([](void *) {
+		return obs_module_text("AudioFeedSourceName");
+	});
 #ifdef CAMSURE_CAMERA_DOCK
 	camsure::register_camera_dock();
 #endif

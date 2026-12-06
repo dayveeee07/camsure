@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace camsure {
 // Per-source local IPC client. Network ownership stays with the selected receiver.
@@ -33,8 +34,9 @@ class ZoomControl {
   std::string val;
   uint32_t ssrc = 0;
   uint64_t nonce = 0;
+  uint64_t queued_at = 0;
  };
- std::optional<PendingCmd> pending_cmd;
+ std::vector<PendingCmd> pending_cmds;
  uint32_t pending_zoom_ssrc = 0;
  uint64_t pending_zoom_nonce = 0;
  void run(std::string pipe) noexcept;

@@ -117,6 +117,7 @@ int main(int argc, char **argv)
 	bool started = false;
 	std::array<obs_source_t *, 4> sources{};
 	obs_source_t *duplicate = nullptr;
+	obs_source_t *feed0 = nullptr, *feed1 = nullptr;
 	obs_data_array_t *saved = nullptr;
 	try {
 #ifdef CAMSURE_CAMERA_DOCK
@@ -133,7 +134,7 @@ int main(int argc, char **argv)
 		require(started, "obs_startup failed");
         const bool hot_audio = argc == 4 && std::string(argv[3]) == "--video-audio-hot";
         const bool test_audio = hot_audio || (argc == 4 && std::string(argv[3]) == "--video-audio");
-        AudioProbe audio_probe, isolated_audio_probe;
+        AudioProbe audio_probe, isolated_audio_probe, feed0_probe, feed1_probe;
         if (test_audio) {
             obs_audio_info audio{}; audio.samples_per_sec = 48000; audio.speakers = SPEAKERS_STEREO;
             require(obs_reset_audio(&audio), "OBS audio initialization failed");
@@ -456,6 +457,28 @@ int main(int argc, char **argv)
                 sources[1] = obs_source_create("camsure_camera", "Isolated microphone source", settings, nullptr);
                 obs_data_release(settings); require(sources[1] != nullptr, "Isolated audio source creation");
                 obs_source_add_audio_capture_callback(sources[1], capture_audio, &isolated_audio_probe);
+
+                settings = obs_data_create();
+                obs_data_set_string(settings, "camera_uuid", obs_source_get_uuid(sources[0]));
+                feed0 = obs_source_create("camsure_audio_feed", "Audio Feed Cam 0", settings, nullptr);
+                obs_data_release(settings);
+                require(feed0 != nullptr, "Audio feed 0 creation");
+                require(obs_source_get_output_flags(feed0) == OBS_SOURCE_AUDIO, "Audio feed must be audio-only");
+                require(obs_source_get_width(feed0) == 0 && obs_source_get_height(feed0) == 0, "Audio feed must have zero video dimensions");
+                {
+                    auto *feed_props = obs_source_properties(feed0);
+                    auto *cam_list = obs_properties_get(feed_props, "camera_uuid");
+                    require(cam_list != nullptr && obs_property_list_item_count(cam_list) >= 3, "Audio feed properties list available cameras");
+                    obs_properties_destroy(feed_props);
+                }
+                obs_source_add_audio_capture_callback(feed0, capture_audio, &feed0_probe);
+
+                settings = obs_data_create();
+                obs_data_set_string(settings, "camera_uuid", obs_source_get_uuid(sources[1]));
+                feed1 = obs_source_create("camsure_audio_feed", "Audio Feed Cam 1", settings, nullptr);
+                obs_data_release(settings);
+                require(feed1 != nullptr, "Audio feed 1 creation");
+                obs_source_add_audio_capture_callback(feed1, capture_audio, &feed1_probe);
             }
             const uint64_t blank = fingerprint(sources[0]);
             uint64_t last_pts = 0; unsigned frames = 0, empty_after_video = 0;
@@ -464,6 +487,8 @@ int main(int argc, char **argv)
             bool seen_nv12 = false;
             unsigned sync_samples = 0;
             unsigned hot_phase = 0, off_blocks = 0, off_frames = 0, resumed_blocks = 0;
+            unsigned feed0_off_blocks = 0, feed0_resumed_blocks = 0;
+            bool checked_feed_live_status = false;
             auto set_audio = [&](bool enabled) {
                 auto *props = obs_source_properties(sources[0]);
                 require(obs_property_enabled(obs_properties_get(props, "audio_enabled")), "Live microphone checkbox is enabled");
@@ -477,24 +502,35 @@ int main(int argc, char **argv)
                 const std::string status = obs_property_description(obs_properties_get(props, "audio_status"));
                 obs_properties_destroy(props); return status;
             };
+            auto feed_state = [&](obs_source_t *feed) {
+                auto *props = obs_source_properties(feed);
+                const std::string status = obs_property_description(obs_properties_get(props, "audio_feed_status"));
+                obs_properties_destroy(props); return status;
+            };
             const uint64_t began = os_gettime_ns();
             while (os_gettime_ns() - began < 14'000'000'000ULL) {
                 const auto elapsed = double(os_gettime_ns() - began) / 1e9;
+                if (test_audio && !hot_audio && !checked_feed_live_status && audio_probe.blocks > 20) {
+                    require(feed_state(feed0) == "Receiving audio from Synthetic video probe", "Audio feed live status mismatch");
+                    checked_feed_live_status = true;
+                }
                 if (hot_audio) {
-                    if (hot_phase == 0 && elapsed > 1.2) { require(audio_probe.blocks == 0, "Disabled startup emits no microphone"); set_audio(true); ++hot_phase; }
+                    if (hot_phase == 0 && elapsed > 1.2) { require(audio_probe.blocks == 0 && feed0_probe.blocks == 0, "Disabled startup emits no microphone"); set_audio(true); ++hot_phase; }
                     else if (hot_phase == 1 && elapsed > 2.2) {
-                        require(audio_probe.blocks > 20, "Late audio enable receives microphone");
+                        require(audio_probe.blocks > 20 && feed0_probe.blocks > 20, "Late audio enable receives microphone");
                         require(mic_state() == "Receiving audio", "Live microphone status follows submitted audio");
+                        require(feed_state(feed0) == "Receiving audio from Synthetic video probe", "Audio feed status tracks live reception");
+                        checked_feed_live_status = true;
                         set_audio(false); ++hot_phase;
                     }
-                    else if (hot_phase == 2 && elapsed > 2.5) { off_blocks = audio_probe.blocks; off_frames = frames; ++hot_phase; }
+                    else if (hot_phase == 2 && elapsed > 2.5) { off_blocks = audio_probe.blocks; feed0_off_blocks = feed0_probe.blocks; off_frames = frames; ++hot_phase; }
                     else if (hot_phase == 3 && elapsed > 2.9) {
-                        require(audio_probe.blocks == off_blocks, "Disabled reception emits no new audio after in-flight tail");
+                        require(audio_probe.blocks == off_blocks && feed0_probe.blocks == feed0_off_blocks, "Disabled reception emits no new audio after in-flight tail");
                         require(mic_state() == "Microphone reception off", "Microphone status clears after disabling reception");
                         require(frames > off_frames + 3, "Video continues while microphone is off");
-                        resumed_blocks = audio_probe.blocks; set_audio(true); ++hot_phase;
+                        resumed_blocks = audio_probe.blocks; feed0_resumed_blocks = feed0_probe.blocks; set_audio(true); ++hot_phase;
                     } else if (hot_phase == 4 && elapsed > 3.8) {
-                        require(audio_probe.blocks > resumed_blocks + 10, "Microphone resumes without restarting video"); ++hot_phase;
+                        require(audio_probe.blocks > resumed_blocks + 10 && feed0_probe.blocks > feed0_resumed_blocks + 10, "Microphone resumes without restarting video"); ++hot_phase;
                     } else if (hot_phase == 5 && elapsed > 6.5) { set_audio(false); ++hot_phase; }
                     else if (hot_phase == 6 && elapsed > 6.8) { off_blocks = audio_probe.blocks; off_frames = frames; ++hot_phase; }
                     else if (hot_phase == 7 && elapsed > 7.2) {
@@ -538,14 +574,31 @@ int main(int argc, char **argv)
                 std::puts("PASS: disabled startup, late enable, two audio pause/resume cycles, silent off intervals, continuous monotonic video and rapid toggles.");
             }
             if (test_audio) {
+                require(checked_feed_live_status, "Audio feed live status was not observed");
                 require(audio_probe.blocks > 300 && audio_probe.tone > 200 && audio_probe.silence > 20, "Audio PCM/mute output missing");
+                require(feed0_probe.blocks > 300 && feed0_probe.tone > 200 && feed0_probe.silence > 20, "Audio feed mirrored PCM/mute output missing");
+                require(feed1_probe.blocks == 0, "Audio leaked into an unrelated audio feed");
                 require(sync_samples > 50, "Too few audio/video timestamps share the playback timeline");
                 // Hot toggles intentionally reset the audio converter before its
                 // slow rate estimator settles. The uninterrupted A/V run owns
                 // drift qualification; both runs still require shared timestamps.
                 if (!hot_audio) require(audio_probe.adjusted > 1, "Capture sample-clock drift was not corrected");
                 require(isolated_audio_probe.blocks == 0, "Audio leaked into an unrelated source");
-                std::printf("PASS: OBS captured audio blocks=%u tone=%u silence=%u drift-adjusted=%u shared-timeline-samples=%u isolated-source-blocks=%u\n", audio_probe.blocks.load(), audio_probe.tone.load(), audio_probe.silence.load(), audio_probe.adjusted.load(), sync_samples, isolated_audio_probe.blocks.load());
+                std::printf("PASS: OBS captured audio blocks=%u tone=%u silence=%u drift-adjusted=%u shared-timeline-samples=%u isolated-source-blocks=%u feed-blocks=%u feed-isolated-blocks=%u\n",
+                    audio_probe.blocks.load(), audio_probe.tone.load(), audio_probe.silence.load(), audio_probe.adjusted.load(),
+                    sync_samples, isolated_audio_probe.blocks.load(), feed0_probe.blocks.load(), feed1_probe.blocks.load());
+                obs_source_remove_audio_capture_callback(feed0, capture_audio, &feed0_probe);
+                obs_source_remove_audio_capture_callback(feed1, capture_audio, &feed1_probe);
+                obs_source_release(feed0); feed0 = nullptr; drain_destruction();
+                settings = obs_data_create();
+                obs_data_set_string(settings, "camera_uuid", "");
+                feed0 = obs_source_create("camsure_audio_feed", "Audio Feed Retarget", settings, nullptr);
+                require(feed0 != nullptr, "Audio feed recreate failed");
+                obs_data_set_string(settings, "camera_uuid", obs_source_get_uuid(sources[0]));
+                obs_source_update(feed0, settings);
+                obs_data_release(settings);
+                obs_source_release(feed0); feed0 = nullptr;
+                obs_source_release(feed1); feed1 = nullptr; drain_destruction();
                 obs_source_remove_audio_capture_callback(sources[0], capture_audio, &audio_probe);
                 obs_source_remove_audio_capture_callback(sources[1], capture_audio, &isolated_audio_probe);
                 obs_source_release(sources[1]); sources[1] = nullptr; drain_destruction();
@@ -807,6 +860,8 @@ int main(int argc, char **argv)
 	} catch (const std::exception &error) {
 		std::fprintf(stderr, "FAIL: %s\n", error.what());
 		obs_source_release(duplicate);
+		obs_source_release(feed0);
+		obs_source_release(feed1);
 		for (auto *source : sources)
 			obs_source_release(source);
 		obs_data_array_release(saved);

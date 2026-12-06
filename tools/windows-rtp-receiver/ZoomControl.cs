@@ -65,7 +65,7 @@ internal sealed class ZoomControl : IDisposable
         "bat", "chg", "temp", "therm", "fps", "kbps", "lens",
         "caf", "cflock", "cfmax", "cevmin", "cevmax", "cevstep", "caelock",
         "cme", "cisomin", "cisomax", "ctmin", "ctmax",
-        "cawblock", "cwbm", "cois", "ceis", "cab", "ctorch", "clens",
+        "cawblock", "cwbm", "cois", "ceis", "cab", "ctorch", "czsm", "clens",
         "flk", "fdist", "ev", "ael", "em", "iso", "sh",
         "wbm", "wbk", "awbl", "ois", "eis", "ab", "torch", "dim", "clkey",
         "crew_v", "cue_seen", "cue_reply_to", "cue_reply"
@@ -82,7 +82,7 @@ internal sealed class ZoomControl : IDisposable
     private long _lastMedia, _lastPhone;
     private ZoomMessage _state = new(2);
     private ZoomMessage? _pending;
-    private PendingCommand? _pendingCommand;
+    private readonly List<PendingCommand> _pendingCommands = new();
     private long _pendingAt;
     private uint _sequence;
     private bool _phoneV2;
@@ -121,7 +121,7 @@ internal sealed class ZoomControl : IDisposable
     {
         lock (_gate) {
             if (_ssrc != ssrc || _epoch != epoch || _peer?.Equals(peer) != true) {
-                _state = new(2); _pending = null; _pendingCommand = null; _lastPhone = 0; _phoneV2 = false; _phoneState.Clear();
+                _state = new(2); _pending = null; _pendingCommands.Clear(); _lastPhone = 0; _phoneV2 = false; _phoneState.Clear();
             }
             _peer = peer; _ssrc = ssrc; _epoch = epoch; _lastMedia = Stopwatch.GetTimestamp();
         }
@@ -196,7 +196,7 @@ internal sealed class ZoomControl : IDisposable
                         await Task.Delay(100, _stop.Token);
                     }
                     lock (_gate) {
-                        _state = hello with { Type = 2 }; _pending = null; _pendingCommand = null; _sequence = 0;
+                        _state = hello with { Type = 2 }; _pending = null; _pendingCommands.Clear(); _sequence = 0;
                         _phoneV2 = false; _phoneState.Clear();
                         _lastPhone = Stopwatch.GetTimestamp();
                     }
@@ -228,7 +228,7 @@ internal sealed class ZoomControl : IDisposable
                         await Task.Delay(100, _stop.Token);
                     }
                     lock (_gate) {
-                        _state = hello with { Type = 2 }; _pending = null; _pendingCommand = null; _sequence = 0;
+                        _state = hello with { Type = 2 }; _pending = null; _pendingCommands.Clear(); _sequence = 0;
                         _phoneV2 = true; _phoneState = ExtractV2State(helloFrame.Fields);
                         _lastPhone = Stopwatch.GetTimestamp();
                     }
@@ -242,15 +242,15 @@ internal sealed class ZoomControl : IDisposable
                         string idName;
                         lock (_gate) {
                             if (!Matches(peer, hello, epoch)) break;
+                            _pendingCommands.RemoveAll(c => Stopwatch.GetElapsedTime(c.At).TotalMilliseconds >= 1500);
                             if (_pending is not null && Stopwatch.GetElapsedTime(_pendingAt).TotalMilliseconds < 500) {
                                 zoomCmd = _pending;
                                 _pending = null;
-                            } else if (_pendingCommand is PendingCommand pc && Stopwatch.GetElapsedTime(pc.At).TotalMilliseconds < 500) {
-                                genericCmd = pc;
-                                _pendingCommand = null;
+                            } else if (_pendingCommands.Count > 0) {
+                                genericCmd = _pendingCommands[0];
+                                _pendingCommands.RemoveAt(0);
                             } else {
                                 _pending = null;
-                                _pendingCommand = null;
                             }
                             tally = _lastTally != 0 && Stopwatch.GetElapsedTime(_lastTally).TotalMilliseconds < 1000 ? _tally : -1;
                             crewUi = tally >= 0 && _crewUi;
@@ -284,17 +284,19 @@ internal sealed class ZoomControl : IDisposable
                         var expectedType = isCommand ? ControlFrameV2.TypeAck : ControlFrameV2.TypeStatus;
                         if (replyFrame.Type != expectedType || !ControlFrameV2.TryExtractZoom(replyFrame, out var reply) ||
                             !ValidReplyZoom(reply, hello, reqId)) break;
+                        bool morePending;
                         lock (_gate) {
                             if (!Matches(peer, hello, epoch)) break;
                             _state = reply with { Type = 2 };
                             _phoneState = ExtractV2State(replyFrame.Fields);
                             _lastPhone = Stopwatch.GetTimestamp();
+                            morePending = _pending is not null || _pendingCommands.Count > 0;
                         }
-                        await _wake.WaitAsync(100, _stop.Token);
+                        if (!morePending) await _wake.WaitAsync(100, _stop.Token);
                     }
                 }
             } catch (Exception e) when (e is IOException or SocketException or OperationCanceledException or ObjectDisposedException or InvalidDataException) { }
-            finally { lock (_gate) { _state = new(2); _pending = null; _pendingCommand = null; _lastPhone = 0; _phoneV2 = false; _phoneState.Clear(); } }
+            finally { lock (_gate) { _state = new(2); _pending = null; _pendingCommands.Clear(); _lastPhone = 0; _phoneV2 = false; _phoneState.Clear(); } }
         }
     }
 
@@ -321,11 +323,16 @@ internal sealed class ZoomControl : IDisposable
                 _lastMedia != 0 && Stopwatch.GetElapsedTime(_lastMedia).TotalMilliseconds < 1500;
             if (!active || !_phoneV2 || ssrc != _state.Ssrc || nonce == 0 || nonce != _state.Nonce ||
                 _sequence == uint.MaxValue) return false;
-            _pendingCommand = new PendingCommand(
-                ControlFrameV2.SanitizeValue(cmd, 32),
-                ControlFrameV2.SanitizeValue(val, 64),
-                ++_sequence,
-                Stopwatch.GetTimestamp());
+            var cleanCmd = ControlFrameV2.SanitizeValue(cmd, 32);
+            var cleanVal = ControlFrameV2.SanitizeValue(val, 64);
+            var entry = new PendingCommand(cleanCmd, cleanVal, ++_sequence, Stopwatch.GetTimestamp());
+            var existingIdx = _pendingCommands.FindIndex(c => c.Cmd == cleanCmd);
+            if (existingIdx >= 0) {
+                _pendingCommands[existingIdx] = entry;
+            } else {
+                if (_pendingCommands.Count >= 16) _pendingCommands.RemoveAt(0);
+                _pendingCommands.Add(entry);
+            }
         }
         SignalWake();
         return true;

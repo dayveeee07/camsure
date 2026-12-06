@@ -58,7 +58,7 @@ set(simde_license "${CMAKE_CURRENT_BINARY_DIR}/LICENSE-SIMDe")
 configure_file("${simde_headers_SOURCE_DIR}/COPYING" "${simde_license}" COPYONLY)
 set_source_files_properties("${simde_license}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 
-add_library(obs-camsure MODULE macos-camera.cpp wireless-video.cpp wireless-audio.cpp control-v2.cpp "${simde_license}")
+add_library(obs-camsure MODULE macos-camera.cpp wireless-video.cpp wireless-audio.cpp control-v2.cpp ../src/audio-feed-source.cpp "${simde_license}")
 target_compile_features(obs-camsure PRIVATE cxx_std_17)
 target_include_directories(obs-camsure SYSTEM PRIVATE
   "${obs_headers_dir}" "${CMAKE_CURRENT_BINARY_DIR}" "${simde_headers_SOURCE_DIR}")

@@ -85,6 +85,11 @@ Video drops described in the two-camera analysis remain a separate unresolved is
    independent. Monitor through headphones at the PC and record in OBS. Sender
    activity and a mixer meter alone do not establish audible sound or A/V sync.
 
+6. **Audio-only scenes (`CamSure Audio Feed`, `D-049`):** When both phones stay connected across a show and a scene (e.g., Slides, Lyrics, or Camera 2 full) needs a phone's microphone without showing its video or triggering `LIVE` tally:
+   - Keep the phone's `CamSure Camera` source active with **Receive phone microphone** enabled (either in its camera scene or in an unused background scene).
+   - Add **CamSure Audio Feed** (`camsure_audio_feed`) to the audio-only scene (or to a shared nested **"Phone Mics"** scene included across scenes) and select that camera in **Source camera**.
+   - If a scene contains **both** the `CamSure Camera` and its `CamSure Audio Feed` (directly or via a nested scene), mute the `CamSure Camera` in the OBS Audio Mixer so the microphone is not heard twice.
+
 Enabled/mute settings persist. Input restoration requires a unique matching
 type/product/address fingerprint from current Android inventory; device IDs are
 not persisted. Ambiguous or absent inputs require selection. Capture selection

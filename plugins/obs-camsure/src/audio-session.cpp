@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "audio-session.hpp"
 #include "audio-converter.hpp"
+#include "audio-feed-bus.hpp"
 #include "opus-decoder.hpp"
 #include <windows.h>
 #include <util/platform.h>
@@ -50,6 +51,8 @@ constexpr unsigned kReanchorStreakThreshold = 5;
 }
 AudioSession::AudioSession(obs_source_t *s, const std::string &name, std::shared_ptr<StreamClock> c, int profile)
  : source(s), pipe_name(name + "-audio"), clock(std::move(c)), latency_profile(profile) {
+ const char *uuid = source ? obs_source_get_uuid(source) : nullptr;
+ camera_uuid = uuid ? uuid : "";
  worker = std::thread([this] { run(); });
 }
 AudioSession::~AudioSession() {
@@ -208,6 +211,16 @@ void AudioSession::run() noexcept {
     audio.timestamp = *timestamp;
     if (!enabled.load() || stop.load()) break;
     obs_source_output_audio(source, &audio); ++submitted;
+    if (!camera_uuid.empty()) {
+     AudioFeedPacket feed_packet{};
+     feed_packet.planes[0] = out[0].data();
+     feed_packet.planes[1] = pending->channels == 2 ? out[1].data() : nullptr;
+     feed_packet.frames = audio.frames;
+     feed_packet.sample_rate = 48000;
+     feed_packet.channels = pending->channels;
+     feed_packet.timestamp_ns = *timestamp;
+     AudioFeedBus::instance().publish(camera_uuid, feed_packet);
+    }
     last_submitted.store(os_gettime_ns());
     last_output = *timestamp;
     pending = std::move(next);

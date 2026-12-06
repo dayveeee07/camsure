@@ -71,8 +71,22 @@ data class DirectModePlan(
     val diagnosticNotes: List<String>,
     val encoderAdvertisesExactMode: Boolean = true,
     val minBitrateBps: Int = 1_500_000,
-    val maxBitrateBps: Int = bitrateBps
+    val maxBitrateBps: Int = bitrateBps,
+    val encoderSupportsAlignedMode: Boolean = false
 )
+
+internal fun alignedEncodeSize(
+    width: Int,
+    height: Int,
+    widthAlignment: Int,
+    heightAlignment: Int
+): Pair<Int, Int>? {
+    if (width <= 0 || height <= 0 || widthAlignment !in 1..64 || heightAlignment !in 1..64) return null
+    val alignedW = ((width + widthAlignment - 1) / widthAlignment) * widthAlignment
+    val alignedH = ((height + heightAlignment - 1) / heightAlignment) * heightAlignment
+    if (alignedW == width && alignedH == height) return null
+    return alignedW to alignedH
+}
 
 data class ExperimentSnapshot(
     val runMode: String = "timed_validation",
@@ -286,7 +300,19 @@ object CameraEncoderExperimentDiscovery {
                 } catch (_: Exception) {
                     false
                 }
-                if (supported || (trial1080 && size.width == 1920 && size.height == 1080)) {
+                val alignedSupported = if (supported) {
+                    false
+                } else {
+                    alignedEncodeSize(size.width, size.height, video.widthAlignment, video.heightAlignment)
+                        ?.let { (aw, ah) ->
+                            try {
+                                video.areSizeAndRateSupported(aw, ah, TARGET_FPS.toDouble())
+                            } catch (_: Exception) {
+                                false
+                            }
+                        } ?: false
+                }
+                if (supported || alignedSupported || (trial1080 && size.width == 1920 && size.height == 1080)) {
                     val bitrateBps = resolveBitrateBps(
                         presetBps = bitratePresetBps,
                         width = size.width,
@@ -309,13 +335,16 @@ object CameraEncoderExperimentDiscovery {
                         diagnosticNotes = emptyList(),
                         encoderAdvertisesExactMode = supported,
                         minBitrateBps = video.bitrateRange.lower,
-                        maxBitrateBps = video.bitrateRange.upper
+                        maxBitrateBps = video.bitrateRange.upper,
+                        encoderSupportsAlignedMode = alignedSupported
                     )
                 }
             }
         }
 
-        val anyDirect1080 = plans.any { it.width == 1920 && it.height == 1080 && it.encoderAdvertisesExactMode }
+        val anyDirect1080 = plans.any {
+            it.width == 1920 && it.height == 1080 && (it.encoderAdvertisesExactMode || it.encoderSupportsAlignedMode)
+        }
         val alignmentNotes = mutableListOf<String>()
         if (trial1080) alignmentNotes += "Explicit 1080p configuration trial: try real 1920×1080@30 despite encoder metadata rejection. No padding, scaling or crop workaround is applied. Configuration/session/output are unverified until runtime; failure does not silently fall back to 720p."
         if (include4k) {
@@ -357,7 +386,11 @@ object CameraEncoderExperimentDiscovery {
             alignmentNotes += "An aligned 1920×1088 backing surface with a visible 1080-line crop or another GPU path has not been attempted."
         }
         return plans
-            .sortedWith(compareByDescending<DirectModePlan> { it.width.toLong() * it.height }.thenBy { it.encoderName })
+            .sortedWith(
+                compareByDescending<DirectModePlan> { it.width.toLong() * it.height }
+                    .thenByDescending { it.encoderAdvertisesExactMode }
+                    .thenBy { it.encoderName }
+            )
             .map { it.copy(direct1080pSupported = anyDirect1080, diagnosticNotes = alignmentNotes) }
     }
 
@@ -596,6 +629,32 @@ class CameraToEncoderExperiment(
         private set
     @Volatile private var submittedZoom = zoom
     private val zoomUpdatePending = AtomicBoolean(false)
+    private val smoothZoomController = com.camsure.profiler.control.SmoothZoomController()
+    private val smoothZoomTick: Runnable = object : Runnable {
+        override fun run() {
+            if (!smoothZoomController.isActive || terminal.get() || isStopping) return
+            val range = zoomRange ?: return
+            val builder = repeatingBuilder ?: return
+            val session = captureSession ?: return
+            val (nextRaw, finished) = smoothZoomController.sample(System.nanoTime())
+            val next = range.clamp(nextRaw)
+            try {
+                applyZoom(builder, next)
+                session.setRepeatingRequest(builder.build(), captureCallback, handler)
+                zoom = next
+                submittedZoom = next
+                zoomError = null
+            } catch (error: Exception) {
+                smoothZoomController.cancel()
+                zoomError = "Zoom unavailable: ${error.message}"
+                Log.w(TAG, "Smooth zoom step rejected", error)
+                return
+            }
+            if (!finished && smoothZoomController.isActive) {
+                handler.postDelayed(this, 16L)
+            }
+        }
+    }
     private val zoomUpdate = Runnable {
         zoomUpdatePending.set(false)
         if (!terminal.get() && !isStopping) {
@@ -617,6 +676,8 @@ class CameraToEncoderExperiment(
     }
     fun setZoom(value: Float) {
         if (!value.isFinite()) return
+        smoothZoomController.cancel()
+        handler.removeCallbacks(smoothZoomTick)
         zoom = zoomRange?.clamp(value) ?: return
         if (zoomUpdatePending.compareAndSet(false, true)) handler.postDelayed(zoomUpdate, 50)
     }
@@ -633,6 +694,37 @@ class CameraToEncoderExperiment(
                     if (availableLenses.none { it.key == value }) { reply(false); return@post }
                     mainHandler.post { onRemoteLensSwitch(value) }
                     reply(true)
+                }
+                "zoom_smooth" -> {
+                    val range = zoomRange
+                    val builder = repeatingBuilder
+                    val session = captureSession
+                    val parsed = com.camsure.profiler.control.parseSmoothZoomCommand(value)
+                    if (range == null || builder == null || session == null || parsed == null) {
+                        reply(false); return@post
+                    }
+                    val target = range.clamp(parsed.targetZoom)
+                    handler.removeCallbacks(zoomUpdate)
+                    zoomUpdatePending.set(false)
+                    handler.removeCallbacks(smoothZoomTick)
+                    smoothZoomController.cancel()
+                    if (parsed.durationMs <= 0) {
+                        try {
+                            zoom = target
+                            applyZoom(builder, target)
+                            session.setRepeatingRequest(builder.build(), captureCallback, handler)
+                            submittedZoom = target
+                            zoomError = null
+                            reply(true)
+                        } catch (error: Exception) {
+                            zoomError = "Zoom unavailable: ${error.message}"
+                            reply(false)
+                        }
+                    } else {
+                        smoothZoomController.start(zoom, target, System.nanoTime(), parsed.durationMs)
+                        handler.post(smoothZoomTick)
+                        reply(true)
+                    }
                 }
                 else -> {
                     val updated = com.camsure.profiler.control.ControlProtocolV2.applyRemoteControlCommand(cmd, value, controls)
@@ -653,6 +745,8 @@ class CameraToEncoderExperiment(
             if (!valid() || terminal.get() || isStopping || range == null || builder == null || session == null ||
                 !value.isFinite() || value < range.lower || value > range.upper) { reply(false); return@post }
             try {
+                smoothZoomController.cancel()
+                handler.removeCallbacks(smoothZoomTick)
                 handler.removeCallbacks(zoomUpdate); zoomUpdatePending.set(false)
                 zoom = value; applyZoom(builder, value)
                 session.setRepeatingRequest(builder.build(), captureCallback, handler)
@@ -1177,6 +1271,9 @@ class CameraToEncoderExperiment(
         currentState = "stopping"
         currentMessage = if (completed) "$runDurationMinutes-minute run complete; draining the encoder…" else "Stopping and draining the encoder…"
         postMetrics()
+        smoothZoomController.cancel()
+        handler.removeCallbacks(smoothZoomTick)
+        handler.removeCallbacks(zoomUpdate)
         handler.removeCallbacks(autoStop)
         handler.removeCallbacks(metricsTick)
         try { captureSession?.stopRepeating() } catch (_: Exception) {}
@@ -1300,6 +1397,9 @@ class CameraToEncoderExperiment(
         currentState = "failed"
         currentMessage = message
         if (error == null) Log.e(TAG, message) else Log.e(TAG, message, error)
+        smoothZoomController.cancel()
+        handler.removeCallbacks(smoothZoomTick)
+        handler.removeCallbacks(zoomUpdate)
         handler.removeCallbacks(autoStop)
         handler.removeCallbacks(metricsTick)
         try { captureSession?.close() } catch (_: Exception) {}

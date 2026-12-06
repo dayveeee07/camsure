@@ -205,6 +205,20 @@ internal static class ZoomControlSelfTest
             await ControlFrameV2.WriteAsync(pipe, wbCmd, stop.Token);
             Require(await ControlFrameV2.ReadMagicAsync(pipe, stop.Token) == ControlFrameV2.Magic, "Pipe CSC2 cmd reply magic");
             _ = await ControlFrameV2.ReadAfterMagicAsync(pipe, stop.Token);
+
+            // Multi-command scene-override burst drains FIFO without dropping earlier commands.
+            var zoomSmoothCmd = new ControlFrameV2(ControlFrameV2.TypeCommand, 11, new Dictionary<string, string> {
+                ["nonce"] = nonceText, ["cmd"] = "zoom_smooth", ["val"] = "2.2500|1200"
+            });
+            var evCmd = new ControlFrameV2(ControlFrameV2.TypeCommand, 11, new Dictionary<string, string> {
+                ["nonce"] = nonceText, ["cmd"] = "ev", ["val"] = "2"
+            });
+            await ControlFrameV2.WriteAsync(pipe, zoomSmoothCmd, stop.Token);
+            Require(await ControlFrameV2.ReadMagicAsync(pipe, stop.Token) == ControlFrameV2.Magic, "Pipe zoom_smooth reply magic");
+            _ = await ControlFrameV2.ReadAfterMagicAsync(pipe, stop.Token);
+            await ControlFrameV2.WriteAsync(pipe, evCmd, stop.Token);
+            Require(await ControlFrameV2.ReadMagicAsync(pipe, stop.Token) == ControlFrameV2.Magic, "Pipe ev reply magic");
+            _ = await ControlFrameV2.ReadAfterMagicAsync(pipe, stop.Token);
         }
         await Wait(() => {
             lock (obs1) return obs1.Any(x => x.Tally == 2 && x.IdSeq == 1 && x.IdName == "Pulpit" && x.Cue == "7|next|Choir · wide");
@@ -213,8 +227,10 @@ internal static class ZoomControlSelfTest
             lock (obs1) return obs1.LastOrDefault().Tally == -1;
         }, "Phone 1 reports unknown after OBS disconnect");
         await Wait(() => {
-            lock (cmds1) return cmds1.Any(c => c.Cmd == "wb_mode" && c.Val == "incandescent");
-        }, "Phone 1 received remote wb_mode command");
+            lock (cmds1) return cmds1.Any(c => c.Cmd == "wb_mode" && c.Val == "incandescent") &&
+                cmds1.Any(c => c.Cmd == "zoom_smooth" && c.Val == "2.2500|1200") &&
+                cmds1.Any(c => c.Cmd == "ev" && c.Val == "2");
+        }, "Phone 1 received remote wb_mode and multi-command scene override burst");
         await Wait(() => first.SnapshotV2().Fields.GetValueOrDefault("wbm") == "incandescent", "Updated wbm reflected in SnapshotV2");
         await Wait(() => first.Snapshot().Submitted == 2.5f, "Phone 1 zoom via CSC2");
         lock (obs1) Require(obs1.All(x => x.Cue != "8|now|Other session"), "Stale cue does not reach phone 1");

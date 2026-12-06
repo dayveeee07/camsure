@@ -2,6 +2,8 @@
 #include "wireless-video.hpp"
 #include "wireless-audio.hpp"
 #include "control-v2.hpp"
+#include "../src/audio-feed-bus.hpp"
+#include "../src/audio-feed-source.hpp"
 #include "../src/camera-dock.hpp"
 #include "../src/camera-dock-model.hpp"
 
@@ -455,6 +457,16 @@ public:
    audio.samples_per_sec = pcm_rate;
    audio.timestamp = output->timestamp;
    obs_source_output_audio(source, &audio);
+   if (const char *uuid = source ? obs_source_get_uuid(source) : nullptr; uuid && *uuid) {
+    camsure::AudioFeedPacket feed_packet{};
+    feed_packet.planes[0] = output->planes[0].data();
+    feed_packet.planes[1] = output->channels == 2 ? output->planes[1].data() : nullptr;
+    feed_packet.frames = audio.frames;
+    feed_packet.sample_rate = pcm_rate;
+    feed_packet.channels = output->channels;
+    feed_packet.timestamp_ns = output->timestamp;
+    camsure::AudioFeedBus::instance().publish(uuid, feed_packet);
+   }
    if (epoch == audio_generation.load()) last_audio_output.store(os_gettime_ns());
    ++submitted_audio;
   }
@@ -1486,6 +1498,7 @@ bool obs_module_load(void)
  info.video_tick = tick;
  info.icon_type = OBS_ICON_TYPE_CAMERA;
  obs_register_source(&info);
+ camsure::register_audio_feed_source([](void *) { return "CamSure Audio Feed"; });
 #ifdef CAMSURE_CAMERA_DOCK
  camsure::register_camera_dock();
 #endif
