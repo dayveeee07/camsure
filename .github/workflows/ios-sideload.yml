@@ -9,7 +9,7 @@ on:
       - ".github/workflows/ios-sideload.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-unsigned-ipa:
@@ -78,3 +78,31 @@ jobs:
           path: ${{ runner.temp }}/CamSure-iOS-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
+
+  publish:
+    name: Publish iOS Sideload Release
+    needs: build-unsigned-ipa
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download unsigned IPA artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: CamSure-iOS-unsigned-ipa
+          path: dist
+
+      - name: Publish to GitHub Release v1.0.0-ios
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -lh dist/CamSure-iOS-unsigned.ipa
+          if gh release view v1.0.0-ios --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v1.0.0-ios dist/CamSure-iOS-unsigned.ipa --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create v1.0.0-ios dist/CamSure-iOS-unsigned.ipa --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --prerelease \
+              --title "CamSure v1.0.0 (iOS Experimental Sideload)" \
+              --notes "Experimental unsigned CamSure-iOS-unsigned.ipa built on macos-15 CI (protocol unit tests passed on iOS Simulator). Sideload via AltStore, SideStore, or Sideloadly. Not yet qualified on physical iOS hardware."
+          fi
