@@ -1,0 +1,80 @@
+name: CamSure iOS Sideload
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["codex/ios-*"]
+    paths:
+      - "apps/ios/**"
+      - ".github/workflows/ios-sideload.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-unsigned-ipa:
+    name: Test & Build Unsigned IPA
+    runs-on: macos-15
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: apps/ios
+        run: xcodegen generate
+
+      - name: Run protocol unit tests on iOS Simulator
+        working-directory: apps/ios
+        run: |
+          set -euo pipefail
+          SIM_DEST="$(xcrun simctl list devices available | grep -m1 'iPhone' | sed -E 's/.*\(([0-9A-F-]+)\).*/id=\1/')"
+          echo "Using simulator destination: $SIM_DEST"
+          xcodebuild test \
+            -project CamSure.xcodeproj \
+            -scheme CamSure \
+            -destination "platform=iOS Simulator,$SIM_DEST" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            | tee "$RUNNER_TEMP/ios-tests.log"
+
+      - name: Build unsigned Release .app for iphoneos
+        working-directory: apps/ios
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project CamSure.xcodeproj \
+            -scheme CamSure \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            ONLY_ACTIVE_ARCH=NO
+
+      - name: Package unsigned .ipa
+        run: |
+          set -euo pipefail
+          APP_PATH="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/CamSure.app"
+          test -d "$APP_PATH"
+          STAGE="$RUNNER_TEMP/ipa-stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/Payload"
+          cp -R "$APP_PATH" "$STAGE/Payload/CamSure.app"
+          (cd "$STAGE" && zip -qry "$RUNNER_TEMP/CamSure-iOS-unsigned.ipa" Payload)
+          ls -lh "$RUNNER_TEMP/CamSure-iOS-unsigned.ipa"
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CamSure-iOS-unsigned-ipa
+          path: ${{ runner.temp }}/CamSure-iOS-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
